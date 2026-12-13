@@ -82,9 +82,9 @@ export function layoutButtons(state) {
   }
   if (state.help) add('closehelp', 490, 648, 300, 52, 'CLOSE', 'H / Esc');
   if (state.paused && !state.help) {
-    add('resume', 490, 380, 300, 56, 'RESUME', 'P / Esc');
-    add('restart', 490, 450, 300, 56, 'RESTART CAMPAIGN', '');
-    add('quit', 490, 520, 300, 56, 'QUIT TO TITLE', '');
+    add('resume', 490, 486, 300, 50, 'RESUME', 'P / Esc');
+    add('restart', 490, 546, 300, 50, 'RESTART CAMPAIGN', '');
+    add('quit', 490, 606, 300, 50, 'QUIT TO TITLE', '');
   }
   return btns;
 }
@@ -1194,11 +1194,34 @@ function drawHelp(ctx) {
     272, 620, 16.5, '#8fd1ff', 'left', '600');
 }
 
-function drawPaused(ctx) {
+function drawPaused(ctx, state) {
   ctx.fillStyle = 'rgba(10,6,18,0.66)';
   ctx.fillRect(0, 0, VIEW.w, VIEW.h);
-  panel(ctx, 440, 240, 400, 380, 'rgba(24,16,38,0.96)');
-  text(ctx, 'PAUSED', 640, 310, 44, GOLD, 'center', '800');
+  panel(ctx, 420, 140, 440, 556, 'rgba(24,16,38,0.96)');
+  text(ctx, 'PAUSED', 640, 192, 44, GOLD, 'center', '800');
+  text(ctx, state.mapTitle || '', 640, 230, 17, DIM, 'center', '600');
+  // Live settings readout: every toggle the player can flip mid-battle,
+  // with its current value and key, so pause doubles as the manual.
+  const diff = DIFFICULTIES[state.difficulty] || DIFFICULTIES.command;
+  const rows = [
+    ['Difficulty', diff.name + ' (score ×' + diff.scoreMult + ')'],
+    ['Animation speed', (state.speed || 1) + '×   ·   F'],
+    ['Danger zone', (state.dangerOn ? 'shown' : 'hidden') + '   ·   X'],
+    ['Grid coordinates', (state.coords ? 'shown' : 'hidden') + '   ·   G'],
+    ['Sound', (state.muted ? 'muted' : 'on') + '   ·   M'],
+    ['Momentum', state.momentum > 0
+      ? '●'.repeat(state.momentum) + ' +' + state.momentum * 2 + '% hit'
+      : 'none — score a kill'],
+    ['Weather', state.weather === 'ashstorm'
+      ? 'ash storm (ranged −12%)' : 'clear'],
+    ['Campaign', 'map ' + (state.mapIndex + 1) + ' of ' + MAPS.length +
+      '   ·   auto-saved'],
+  ];
+  rows.forEach((row, i) => {
+    const y = 268 + i * 26;
+    text(ctx, row[0], 470, y, 15.5, DIM, 'left', '600');
+    text(ctx, row[1], 810, y, 15.5, INK, 'right', '700');
+  });
 }
 
 export function draw(ctx, state, t) {
@@ -1235,7 +1258,7 @@ export function draw(ctx, state, t) {
   drawFx(ctx, state, t);
   ctx.restore();
   drawButtons(ctx, state);
-  if (state.paused && !state.help) drawPaused(ctx), drawButtons(ctx, state);
+  if (state.paused && !state.help) drawPaused(ctx, state), drawButtons(ctx, state);
   if (state.help) drawHelp(ctx), drawButtons(ctx, state);
 }
 
