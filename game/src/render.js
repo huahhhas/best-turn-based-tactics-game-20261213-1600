@@ -764,6 +764,20 @@ function drawSidebar(ctx, state, t) {
   text(ctx, diff.name.toUpperCase() + ' ×' + diff.scoreMult,
     x + SIDE.w - 84, 68, 14, '#ffe9c4', 'center', '800');
   text(ctx, state.mapTitle || '', x + 18, 86, 17, INK, 'left', '700');
+  // Campaign progress: four lantern pips, lit as maps are cleared,
+  // the current map ringed — the whole road at a glance.
+  for (let i = 0; i < MAPS.length; i++) {
+    const px = x + SIDE.w - 118 + i * 28;
+    const cleared = i < (state.stats ? state.stats.mapsCleared : 0);
+    const current = i === state.mapIndex;
+    ctx.fillStyle = cleared ? '#f2a541' : current ? '#ffe9a8' : 'rgba(201,184,150,0.3)';
+    ctx.beginPath(); ctx.arc(px, 86, current ? 7 : 5.5, 0, 7); ctx.fill();
+    if (current) {
+      ctx.strokeStyle = GOLD; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(px, 86, 10.5, 0, 7); ctx.stroke();
+    }
+    if (cleared) text(ctx, '✓', px, 86, 10, '#2a1a08', 'center', '800');
+  }
   wrap(ctx, 'Objective: ' + (state.objective || ''), x + 18, 108, SIDE.w - 36, 14.5, '#ffd98a', 20);
   const phaseLabel = state.phase === 'player' ? 'YOUR TURN' :
     state.phase === 'enemy' ? 'ENEMY TURN' : '…';
