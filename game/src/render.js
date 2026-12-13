@@ -75,6 +75,8 @@ export function layoutButtons(state) {
         state.dangerOn ? '✕  Danger zone ON — hide (X)' : '⚠  Show danger zone (X)', '');
       add('endturn', bx, 628, bw, 50, 'END TURN  ⏎', 'E');
     }
+    add('speedbtn', SIDE.x + SIDE.w - 238, 14, 52, 36, (state.speed || 1) + '×', 'F');
+    add('coordsbtn', SIDE.x + SIDE.w - 178, 14, 52, 36, state.coords ? 'a1✓' : 'a1', 'G');
     add('helpbtn', SIDE.x + SIDE.w - 118, 14, 52, 36, '?', 'H');
     add('mutebtn', SIDE.x + SIDE.w - 58, 14, 52, 36, state.muted ? '✕♪' : '♪', 'M');
   }
@@ -135,33 +137,79 @@ function speckle(x, y, n) {
   return (h % 1000) / 1000;
 }
 
-function drawBackground(ctx, t) {
-  const g = ctx.createLinearGradient(0, 0, 0, VIEW.h);
-  g.addColorStop(0, '#241a38');
-  g.addColorStop(0.55, '#1a1228');
-  g.addColorStop(1, '#120c1e');
-  ctx.fillStyle = g;
+// The valley at dusk, painted in layers: ember sky, a low moon,
+// three ridges of mountains in deepening violet, drifting embers
+// rising from the kilns, and ash rain slanting through it all.
+// During an ash storm the rain thickens and the embers gutter.
+function drawBackground(ctx, t, stormy) {
+  const sky = ctx.createLinearGradient(0, 0, 0, VIEW.h);
+  sky.addColorStop(0, stormy ? '#2b2138' : '#2a1e42');
+  sky.addColorStop(0.45, '#1d142f');
+  sky.addColorStop(0.8, '#150e24');
+  sky.addColorStop(1, '#100a1c');
+  ctx.fillStyle = sky;
   ctx.fillRect(0, 0, VIEW.w, VIEW.h);
-  // Drifting embers.
-  for (let i = 0; i < 42; i++) {
+  // Low moon with a halo, top-left where the title leaves room.
+  const moon = ctx.createRadialGradient(96, 74, 4, 96, 74, 74);
+  moon.addColorStop(0, 'rgba(255,240,200,0.85)');
+  moon.addColorStop(0.32, 'rgba(255,226,170,0.28)');
+  moon.addColorStop(1, 'rgba(255,226,170,0)');
+  ctx.fillStyle = moon;
+  ctx.beginPath(); ctx.arc(96, 74, 74, 0, 7); ctx.fill();
+  ctx.fillStyle = '#f7e8c4';
+  ctx.beginPath(); ctx.arc(96, 74, 21, 0, 7); ctx.fill();
+  ctx.fillStyle = 'rgba(190,165,120,0.5)';
+  for (const [ox, oy, r] of [[-7, -4, 4], [6, 7, 3], [9, -9, 2.4]]) {
+    ctx.beginPath(); ctx.arc(96 + ox, 74 + oy, r, 0, 7); ctx.fill();
+  }
+  // Mountain ridges: seeded peaks so the horizon never flickers.
+  const ridge = (baseY, amp, color, seed) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(0, VIEW.h);
+    for (let x = 0; x <= VIEW.w; x += 64) {
+      const peak = speckle(x / 64, seed, 3) * amp;
+      ctx.lineTo(x + 32, baseY - peak);
+      ctx.lineTo(x + 64, baseY - speckle(x / 64 + 9, seed, 5) * amp * 0.45);
+    }
+    ctx.lineTo(VIEW.w, VIEW.h);
+    ctx.closePath();
+    ctx.fill();
+  };
+  ridge(742, 120, 'rgba(58,42,84,0.55)', 31);
+  ridge(778, 88, 'rgba(40,29,62,0.75)', 47);
+  ridge(806, 56, 'rgba(26,18,44,0.92)', 59);
+  // Kiln glow along the horizon, breathing slowly.
+  const glow = ctx.createLinearGradient(0, VIEW.h - 150, 0, VIEW.h);
+  const breathe = 0.16 + 0.05 * Math.sin(t * 0.8);
+  glow.addColorStop(0, 'rgba(242,110,46,0)');
+  glow.addColorStop(1, 'rgba(242,110,46,' + breathe + ')');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, VIEW.h - 150, VIEW.w, 150);
+  // Drifting embers rising from the valley floor.
+  for (let i = 0; i < 46; i++) {
     const ex = (speckle(i, 7, 1) * VIEW.w + t * (6 + speckle(i, 7, 2) * 14)) % VIEW.w;
     const ey = VIEW.h - ((speckle(i, 7, 3) * VIEW.h + t * (10 + speckle(i, 7, 4) * 22)) % VIEW.h);
     const r = 1 + speckle(i, 7, 5) * 2.2;
-    ctx.globalAlpha = 0.25 + 0.45 * Math.abs(Math.sin(t * 1.4 + i));
+    ctx.globalAlpha = (stormy ? 0.16 : 0.28) + 0.42 * Math.abs(Math.sin(t * 1.4 + i));
     ctx.fillStyle = i % 5 ? '#f2a541' : '#ffd98a';
     ctx.beginPath(); ctx.arc(ex, ey, r, 0, 7); ctx.fill();
   }
   ctx.globalAlpha = 1;
-  // Ash rain: slow grey streaks slanting through the ember light.
-  ctx.strokeStyle = 'rgba(200,190,215,0.16)';
+  // Ash rain: grey streaks slanting through the ember light,
+  // twice as thick and faster while a storm is on the board.
+  ctx.strokeStyle = stormy ? 'rgba(215,205,230,0.3)' : 'rgba(200,190,215,0.15)';
   ctx.lineWidth = 1.4;
   ctx.lineCap = 'round';
-  for (let i = 0; i < 34; i++) {
-    const ax = (speckle(i, 21, 1) * (VIEW.w + 160) - t * 26) % (VIEW.w + 160) - 80;
-    const ay = (speckle(i, 21, 2) * VIEW.h + t * (34 + speckle(i, 21, 3) * 30)) % VIEW.h;
+  const drops = stormy ? 70 : 34;
+  const fall = stormy ? 2.1 : 1;
+  for (let i = 0; i < drops; i++) {
+    const ax = (speckle(i, 21, 1) * (VIEW.w + 160) - t * 26 * fall) % (VIEW.w + 160) - 80;
+    const ay = (speckle(i, 21, 2) * VIEW.h +
+      t * (34 + speckle(i, 21, 3) * 30) * fall) % VIEW.h;
     ctx.beginPath();
     ctx.moveTo(ax, ay);
-    ctx.lineTo(ax - 5, ay + 13);
+    ctx.lineTo(ax - 5 * fall, ay + 13 * fall);
     ctx.stroke();
   }
 }
@@ -412,6 +460,17 @@ function drawOverlays(ctx, state, t) {
           rr(ctx, BOARD.x + tile.x * s + 3, BOARD.y + tile.y * s + 3, s - 6, s - 6, 8);
           ctx.stroke();
         }
+      }
+    }
+  }
+  // Optional chess-style coordinates (G): columns a–l, rows 1–9,
+  // tucked into each tile's bottom-right corner.
+  if (state.coords) {
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        text(ctx, 'abcdefghijkl'[x] + (y + 1),
+          BOARD.x + x * s + s - 5, BOARD.y + y * s + s - 9,
+          10.5, 'rgba(245,234,214,0.55)', 'right', '700');
       }
     }
   }
@@ -1113,12 +1172,12 @@ function drawHelp(ctx) {
   panel(ctx, 220, 56, 840, 688, 'rgba(24,16,38,0.97)');
   text(ctx, 'HOW TO COMMAND', 640, 102, 38, GOLD, 'center', '800');
   HELP_LINES.forEach((line, i) => {
-    text(ctx, line, 272, 144 + i * 29, 17.5, INK, 'left', '500');
+    text(ctx, line, 272, 140 + i * 26.5, 17, INK, 'left', '500');
   });
   text(ctx, 'Abilities: Shield Slam stuns · Skewer pierces · Rain Volley splashes ·',
-    272, 600, 16.5, '#8fd1ff', 'left', '600');
+    272, 596, 16.5, '#8fd1ff', 'left', '600');
   text(ctx, 'Cinder Nova burns · Mend heals 10 · Chain Lightning arcs to 2 more foes.',
-    272, 626, 16.5, '#8fd1ff', 'left', '600');
+    272, 620, 16.5, '#8fd1ff', 'left', '600');
 }
 
 function drawPaused(ctx) {
@@ -1129,7 +1188,7 @@ function drawPaused(ctx) {
 }
 
 export function draw(ctx, state, t) {
-  drawBackground(ctx, t);
+  drawBackground(ctx, t, state.weather === 'ashstorm');
   ctx.save();
   if (state.shake > 0) {
     ctx.translate((Math.random() - 0.5) * state.shake, (Math.random() - 0.5) * state.shake);
