@@ -117,7 +117,12 @@ export function forecast(state, attacker, target, opts = {}) {
   const ignoresCover = attacker.cls === 'pyre';
   const guardDef = guardBonusOf(target);
   const aegisCounter = opts.isCounter && attacker.guard ? (attacker.guardBonus || 0) : 0;
-  let hit = attacker.hit + (flank ? 15 : 0) - (ignoresCover ? 0 : cover * 10);
+  // Ash storms blind ranged fire; momentum rewards a squad on a roll.
+  const stormBlind = state.weather === 'ashstorm' && aCls.range[1] >= 2 &&
+    manhattan(attacker, target) > 1 ? 12 : 0;
+  const momentumHit = attacker.side === 'player' ? (state.momentum || 0) * 2 : 0;
+  let hit = attacker.hit + (flank ? 15 : 0) + momentumHit - stormBlind -
+    (ignoresCover ? 0 : cover * 10);
   hit = Math.max(30, Math.min(100, hit));
   let dmg = attacker.atk + (vent ? 3 : 0) + (high ? 2 : 0) + (rally ? 2 : 0) +
     aegisCounter - target.def - guardDef;
@@ -134,6 +139,8 @@ export function forecast(state, attacker, target, opts = {}) {
   if (rally) reasons.push('captain rally +2 dmg');
   if (guardDef) reasons.push('guarded −' + guardDef + ' dmg');
   if (appliesBurn) reasons.push('sets Burning (2/round)');
+  if (stormBlind) reasons.push('ash storm −12% ranged hit');
+  if (momentumHit) reasons.push('momentum +' + momentumHit + '% hit');
   const counter = !opts.noCounter && target.hp - dmg > 0 && inRange(state, target, attacker)
     ? forecast(state, target, attacker, { noCounter: true, isCounter: true })
     : null;
