@@ -274,6 +274,9 @@ export const HELP_LINES = [
   'Odric sets foes Burning (2 dmg/round). Wren\'s lightning arcs to 2 more.',
   'Undo a move with right-click or Esc. E ends the turn. Progress auto-saves:',
   'Continue on the title screen resumes at the current map. H help, P pause.',
+  'Every third round an ash storm blinds ranged fire (−12% hit, both sides).',
+  'Kills build Momentum (+2% squad hit each, max +10%); a fall breaks it.',
+  'Wardens earn XP for kills: 3 XP levels up (+4 max HP, +1 attack), for good.',
 ];
 
 // Contextual coaching shown in the sidebar; the game teaches itself.
