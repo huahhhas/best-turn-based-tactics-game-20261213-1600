@@ -112,6 +112,13 @@ export function sfx(name) {
       setTimeout(() => tone(f, 0.5, 'triangle', 0.1), i * 160)); break;
     case 'defeat': [329.63, 261.63, 196, 146.83].forEach((f, i) =>
       setTimeout(() => tone(f, 0.55, 'triangle', 0.1), i * 200)); break;
+    case 'chain':
+      // Crackling lightning: three descending zaps, one per arc jump.
+      [1560, 1180, 880].forEach((f, i) =>
+        setTimeout(() => { tone(f, 0.16, 'sawtooth', 0.055, f * 0.4); noiseBurst(0.12, 0.09, 4200); }, i * 190));
+      break;
+    case 'guard': tone(330, 0.16, 'triangle', 0.09); setTimeout(() => tone(495, 0.2, 'triangle', 0.08), 90); break;
+    case 'pulse': tone(82, 0.55, 'sine', 0.16, 48); noiseBurst(0.4, 0.1, 420); break;
     case 'click': tone(520, 0.05, 'triangle', 0.05); break;
     case 'error': tone(160, 0.14, 'square', 0.06, 130); break;
     default: break;
