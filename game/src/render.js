@@ -708,8 +708,19 @@ function drawSidebar(ctx, state, t) {
   wrap(ctx, 'Objective: ' + (state.objective || ''), x + 18, 108, SIDE.w - 36, 14.5, '#ffd98a', 20);
   const phaseLabel = state.phase === 'player' ? 'YOUR TURN' :
     state.phase === 'enemy' ? 'ENEMY TURN' : '…';
-  text(ctx, 'Round ' + state.round + '  ·  ' + phaseLabel, x + 18, 152, 16,
-    state.phase === 'player' ? '#8fd1ff' : '#ff9d8a', 'left', '800');
+  const weatherLabel = state.weather === 'ashstorm'
+    ? '  ·  ♨ ASH STORM (ranged −12%)' : '';
+  const momentumLabel = state.momentum > 0
+    ? '  ·  Momentum ' + '●'.repeat(state.momentum) +
+      '○'.repeat(5 - state.momentum) + ' +' + state.momentum * 2 + '% hit'
+    : '';
+  text(ctx, 'Round ' + state.round + '  ·  ' + phaseLabel + weatherLabel,
+    x + 18, 150, 15.5,
+    state.weather === 'ashstorm' ? '#e8c9a0'
+      : state.phase === 'player' ? '#8fd1ff' : '#ff9d8a', 'left', '800');
+  if (momentumLabel) {
+    text(ctx, momentumLabel.trim(), x + SIDE.w - 18, 150, 13, '#ffd98a', 'right', '700');
+  }
   // Objective progress, always visible: shrine, boss bar, or rout count.
   const map = MAPS[state.mapIndex];
   const foesLeft = state.units.filter(u => u.side === 'enemy' && u.hp > 0).length;
@@ -750,12 +761,26 @@ function drawSidebar(ctx, state, t) {
       state.selected === u ? GOLD : 'rgba(255,255,255,0.18)';
     ctx.lineWidth = state.activeUnit === u || state.selected === u ? 2.5 : 1;
     ctx.stroke();
-    text(ctx, cls.glyph, ox + 21, oy + 14, 17, cls.color, 'center', '800');
-    ctx.fillStyle = '#3a2c4e'; ctx.fillRect(ox + 5, oy + 27, 32, 5);
+    text(ctx, cls.glyph, ox + 21, oy + 13, 17, cls.color, 'center', '800');
+    // HP bar, then XP pips for wardens (3 pips = next level).
+    ctx.fillStyle = '#3a2c4e'; ctx.fillRect(ox + 5, oy + 24, 32, 5);
     ctx.fillStyle = u.hp / u.maxHp > 0.3 ? '#7ed957' : '#e23b3b';
-    ctx.fillRect(ox + 5, oy + 27, 32 * Math.max(0, u.hp / u.maxHp), 5);
+    ctx.fillRect(ox + 5, oy + 24, 32 * Math.max(0, u.hp / u.maxHp), 5);
+    if (u.side === 'player') {
+      for (let p = 0; p < 3; p++) {
+        ctx.fillStyle = p < (u.xp || 0) ? '#ffd98a' : 'rgba(255,217,138,0.25)';
+        ctx.beginPath();
+        ctx.arc(ox + 13 + p * 8, oy + 34, 2.6, 0, 7);
+        ctx.fill();
+      }
+      if ((u.level || 1) > 1) {
+        text(ctx, 'Lv' + u.level, ox + 35, oy + 34, 9.5, '#ffd98a', 'center', '800');
+      }
+    }
     if (u.acted) text(ctx, '✓', ox + 36, oy + 9, 13, '#7ed957', 'center', '800');
     if (u.stun > 0) text(ctx, '★', ox + 7, oy + 9, 12, '#ffd98a', 'center', '800');
+    if (u.burn > 0) text(ctx, '♨', ox + 7, oy + 20, 11, '#f2822e', 'center', '800');
+    if (u.guard) text(ctx, '◆', ox + 36, oy + 20, 11, '#8fd1ff', 'center', '800');
   });
   const cardY = 218 + Math.ceil(Math.max(1, order.length) / 8) * 44 + 8;
   drawUnitCard(ctx, state, x + 16, Math.min(cardY, 330), SIDE.w - 32);
@@ -833,10 +858,14 @@ function drawUnitCard(ctx, state, x, y, w) {
   ctx.fillStyle = cls.dark;
   rr(ctx, x + 12, y + 12, 46, 46, 9); ctx.fill();
   text(ctx, cls.glyph, x + 35, y + 36, 26, cls.color, 'center', '800');
-  text(ctx, u.name + '  ·  ' + cls.name, x + 70, y + 26, 19, INK, 'left', '800');
+  text(ctx, u.name + '  ·  ' + cls.name +
+    (u.side === 'player' ? '  ·  Lv' + (u.level || 1) : ''),
+    x + 70, y + 26, 19, INK, 'left', '800');
   text(ctx, 'HP ' + u.hp + '/' + u.maxHp + '   Move ' + u.movePts +
     '   Atk ' + u.atk + '   Def ' + u.def + '   Range ' +
-    cls.range[0] + '–' + cls.range[1], x + 70, y + 50, 14.5, '#ffd98a', 'left', '700');
+    cls.range[0] + '–' + cls.range[1] +
+    (u.side === 'player' ? '   XP ' + (u.xp || 0) + '/3' : ''),
+    x + 70, y + 50, 14.5, '#ffd98a', 'left', '700');
   wrap(ctx, cls.role, x + 14, y + 76, w - 28, 13.5, DIM, 17);
   const status = [
     u.guard ? '◆ Guarding +' + (3 + (u.guardBonus || 0)) : '',
@@ -889,12 +918,36 @@ function drawButtons(ctx, state) {
   }
 }
 
+// Battle log with a colour language: gold for triumphs and level-ups,
+// red for danger and falls, violet for lightning, green for healing,
+// ash-grey for weather. The newest line is always brightest.
+function logStyle(line) {
+  if (/level|crumbles|cleared|still burns|goes out|Boon chosen/i.test(line)) {
+    return { icon: '★', color: '#ffd98a' };
+  }
+  if (/fallen|shatters|batters|pulses|reinforcements|momentum breaks/i.test(line)) {
+    return { icon: '⚠', color: '#ff9d8a' };
+  }
+  if (/Chain Lightning|lightning/i.test(line)) return { icon: '⚡', color: '#d6c2ff' };
+  if (/mends|tends|heals|patched/i.test(line)) return { icon: '✚', color: '#9fe870' };
+  if (/ash storm|Burning|burns|scorched/i.test(line)) return { icon: '♨', color: '#f2a56b' };
+  if (/Danger zone|braces|Guard/i.test(line)) return { icon: '◆', color: '#8fd1ff' };
+  if (/misses/i.test(line)) return { icon: '·', color: '#c9b896' };
+  return { icon: '›', color: INK };
+}
+
 function drawLog(ctx, state) {
   panel(ctx, BOARD.x, BOARD.y + BOARD.h + 12, BOARD.w, 92);
   const lines = state.log.slice(-4);
   lines.forEach((line, i) => {
-    text(ctx, line, BOARD.x + 16, BOARD.y + BOARD.h + 32 + i * 21, 15.5,
-      i === lines.length - 1 ? INK : DIM, 'left', i === lines.length - 1 ? '700' : '500');
+    const style = logStyle(line);
+    const newest = i === lines.length - 1;
+    const y = BOARD.y + BOARD.h + 32 + i * 21;
+    ctx.globalAlpha = newest ? 1 : 0.55 + i * 0.14;
+    text(ctx, style.icon, BOARD.x + 18, y, 15, style.color, 'center', '800');
+    text(ctx, line, BOARD.x + 36, y, 15.5,
+      newest ? style.color : DIM, 'left', newest ? '700' : '500');
+    ctx.globalAlpha = 1;
   });
   // Terrain readout lives in the header (drawn with the map title), so the
   // log lines below never collide with it.
@@ -1060,12 +1113,12 @@ function drawHelp(ctx) {
   panel(ctx, 220, 56, 840, 688, 'rgba(24,16,38,0.97)');
   text(ctx, 'HOW TO COMMAND', 640, 102, 38, GOLD, 'center', '800');
   HELP_LINES.forEach((line, i) => {
-    text(ctx, line, 272, 148 + i * 33, 18, INK, 'left', '500');
+    text(ctx, line, 272, 144 + i * 29, 17.5, INK, 'left', '500');
   });
   text(ctx, 'Abilities: Shield Slam stuns · Skewer pierces · Rain Volley splashes ·',
-    272, 592, 16.5, '#8fd1ff', 'left', '600');
+    272, 600, 16.5, '#8fd1ff', 'left', '600');
   text(ctx, 'Cinder Nova burns · Mend heals 10 · Chain Lightning arcs to 2 more foes.',
-    272, 618, 16.5, '#8fd1ff', 'left', '600');
+    272, 626, 16.5, '#8fd1ff', 'left', '600');
 }
 
 function drawPaused(ctx) {
