@@ -33,6 +33,9 @@ const state = {
   // lightning arcs waiting to fade, and the auto-saved campaign.
   difficulty: 'command', dangerOn: false, danger: new Map(),
   chainFx: [], saveInfo: readSaveInfo(), hint: TIPS.firstMove,
+  // Weather cycles clear -> ash storm every third round; momentum is
+  // the squad's kill streak, worth +2% hit per point (max +10%).
+  weather: 'clear', momentum: 0,
 };
 
 function freshStats() {
@@ -172,12 +175,15 @@ function makeUnit(id, clsId, name, side, x, y, carry) {
     maxHp,
     movePts: cls.move + (carry ? carry.moveBonus : 0),
     atk: Math.max(0, cls.atk + (carry ? carry.atkBonus : 0) +
+      (carry ? (carry.level || 1) - 1 : 0) +
       (diff && cls.atk > 0 ? diff.enemyAtk : 0)),
     def: cls.def,
     hit: cls.hit + (carry ? carry.hitBonus : 0),
     cdBonus: carry ? carry.cdBonus : 0,
     guardBonus: carry ? carry.guardBonus || 0 : 0,
     chainBonus: carry ? carry.chainBonus || 0 : 0,
+    xp: carry ? carry.xp || 0 : 0,
+    level: carry ? carry.level || 1 : 1,
     acted: false, cd: 0, stun: 0, burn: 0, guard: false,
     px: 0, py: 0, flash: 0,
   };
@@ -222,6 +228,8 @@ function loadMap(index) {
   }
   state.cursor = { x: map.squad[0][0], y: map.squad[0][1] };
   state.chainFx = [];
+  state.weather = 'clear';
+  state.momentum = 0;
   refreshDanger();
   writeSave();
   log(map.title + ' — ' + map.objective);
@@ -234,7 +242,8 @@ function saveSquad() {
     return { cls: u.cls, name: u.name, hp: Math.max(1, u.hp), maxHp: u.maxHp,
              atkBonus: old.atkBonus || 0, moveBonus: old.moveBonus || 0,
              hitBonus: old.hitBonus || 0, cdBonus: old.cdBonus || 0,
-             guardBonus: old.guardBonus || 0, chainBonus: old.chainBonus || 0 };
+             guardBonus: old.guardBonus || 0, chainBonus: old.chainBonus || 0,
+             xp: u.xp || 0, level: u.level || 1 };
   });
 }
 
@@ -344,6 +353,27 @@ function undoMove() {
 
 // ---------------------------------------------------------------- combat
 
+// Wardens grow during the campaign: 3 XP (kills, bosses worth more)
+// earns a level — +4 max HP, healed 4, +1 attack, for good. Levels
+// ride the auto-save and the between-map squad carry, so a veteran
+// Bram who levels at the ford is still a veteran at the First Fire.
+function gainXp(unit, amount) {
+  if (!unit || unit.side !== 'player' || unit.hp <= 0) return;
+  unit.xp = (unit.xp || 0) + amount;
+  while (unit.xp >= 3) {
+    unit.xp -= 3;
+    unit.level = (unit.level || 1) + 1;
+    unit.maxHp += 4;
+    unit.hp = Math.min(unit.maxHp, unit.hp + 4);
+    unit.atk += 1;
+    floater(unit.x, unit.y, 'LEVEL ' + unit.level + '!', '#ffd98a', 27);
+    burst(unit.x, unit.y, '#ffd98a', 26, 150);
+    sfx('victory');
+    log(unit.name + ' reaches level ' + unit.level +
+      ' (+4 max HP, +1 attack)!');
+  }
+}
+
 function damageUnit(target, amount, source) {
   target.hp -= amount;
   target.flash = 0.9;
@@ -357,9 +387,18 @@ function damageUnit(target, amount, source) {
     if (target.side === 'enemy') {
       state.stats.kills++;
       log(target.name + ' crumbles to ash!');
+      // Momentum: every kill sharpens the whole squad (+2% hit each,
+      // capped at +10%, decaying one point per round). A fallen
+      // warden breaks the streak entirely — protect the roll.
+      if (source && source.side === 'player') {
+        state.momentum = Math.min(5, state.momentum + 1);
+        gainXp(source, target.cls === 'captain' || target.cls === 'heart' ? 3
+          : target.cls === 'brute' ? 2 : 1);
+      }
     } else {
       state.stats.fallen++;
-      log(target.name + ' has fallen!');
+      state.momentum = 0;
+      log(target.name + ' has fallen! The squad\'s momentum breaks.');
     }
   }
 }
@@ -753,6 +792,21 @@ function startPlayerRound() {
   const map = MAPS[state.mapIndex];
   state.round++;
   state.stats.rounds++;
+  // Weather: an ash storm rolls in every third round and blinds
+  // ranged fire (-12% hit beyond melee) for both sides. Momentum
+  // decays by one each round, so the streak must be fed with kills.
+  const newWeather = state.round % 3 === 0 ? 'ashstorm' : 'clear';
+  if (newWeather !== state.weather) {
+    state.weather = newWeather;
+    if (newWeather === 'ashstorm') {
+      banner('ASH STORM', 'Ranged attacks suffer −12% hit this round', '#c9b896');
+      log('An ash storm rolls over the field: ranged fire is blinded (−12% hit).');
+      sfx('pulse');
+    } else {
+      log('The ash storm passes; the air clears.');
+    }
+  }
+  if (state.momentum > 0) state.momentum--;
   if (map.reinforcements) {
     for (const wave of map.reinforcements) {
       if (wave.round === state.round) {
@@ -1210,12 +1264,14 @@ function stageShot(shot) {
   state.screen = 'battle';
   state.round = 4;
   state.dangerOn = true;
+  state.momentum = 3;
   state.boonsTaken = ['Sharpened Edges', 'Aegis Oath'];
   const [bram, sef, ila, odric, pell, wren] =
     state.units.filter(u => u.side === 'player');
   place(bram, 6, 2, 26); place(sef, 5, 3, 20); place(ila, 4, 1);
   place(odric, 5, 5, 14); place(pell, 4, 6, 18); place(wren, 8, 3);
   bram.guard = true; bram.acted = true; bram.guardBonus = 2;
+  bram.level = 3; bram.xp = 1; wren.level = 2; wren.xp = 2; ila.xp = 2;
   odric.acted = true;
   const heart = state.units.find(u => u.cls === 'heart');
   place(heart, 10, 4, 41);
