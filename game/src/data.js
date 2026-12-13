@@ -277,6 +277,7 @@ export const HELP_LINES = [
   'Every third round an ash storm blinds ranged fire (−12% hit, both sides).',
   'Kills build Momentum (+2% squad hit each, max +10%); a fall breaks it.',
   'Wardens earn XP for kills: 3 XP levels up (+4 max HP, +1 attack), for good.',
+  'F cycles animation speed 1×/2×/4×. G toggles grid coordinates (a1–l9).',
 ];
 
 // Contextual coaching shown in the sidebar; the game teaches itself.
