@@ -1290,6 +1290,7 @@ function stageShot(shot) {
   state.round = 4;
   state.dangerOn = true;
   state.momentum = 3;
+  state.stats.mapsCleared = 3;
   state.boonsTaken = ['Sharpened Edges', 'Aegis Oath'];
   const [bram, sef, ila, odric, pell, wren] =
     state.units.filter(u => u.side === 'player');
