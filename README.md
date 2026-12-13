@@ -38,6 +38,10 @@ scorches the squad.
   heal their allies** score every reachable tile and target: kills first,
   then finishing the wounded, sniping your support, cover, the shrine —
   and staying out of your threat zone when wounded.
+- **Weather, momentum, veterans** — every third round an **ash storm**
+  blinds ranged fire (−12% hit, both sides); kills build **Momentum**
+  (+2% squad hit each, max +10%, broken by a fall); wardens earn XP and
+  **level up** mid-campaign (+4 max HP, +1 attack), carried by the save.
 - **A campaign, not a demo** — pick **Story / Command / Nightmare**
   difficulty (score ×1/×2/×3), choose a boon between maps (six, including
   Aegis Oath and Storm Sigil), reinforcements mid-battle, a contextual
