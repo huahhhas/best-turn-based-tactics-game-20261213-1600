@@ -2,11 +2,11 @@
 // enemy phase sequencing, campaign progression, and screenshot staging.
 // Rules live in engine.js; drawing lives in render.js; data in data.js.
 
-import { MAPS, SQUAD, CLASSES, BOONS } from './data.js';
+import { MAPS, SQUAD, CLASSES, BOONS, DIFFICULTIES, TIPS } from './data.js';
 import {
   key, manhattan, unitAt, living, reachableTiles, pathTo, rangeOf,
   inRange, forecast, attackTilesFrom, chooseEnemyAction, makeRng,
-  seedFromString,
+  seedFromString, computeDanger, chainTargets,
 } from './engine.js';
 import { draw, layoutButtons, tileAtPixel, tileCenter, VIEW } from './render.js';
 import { ensureAudio, sfx, toggleMute, isMuted } from './audio.js';
@@ -29,10 +29,85 @@ const state = {
   stats: freshStats(), busy: false, endWarned: false, preMove: null,
   rng: makeRng(seedFromString(seedText)),
   squadState: null,
+  // R2 systems: chosen difficulty, the danger-zone overlay (X), chain
+  // lightning arcs waiting to fade, and the auto-saved campaign.
+  difficulty: 'command', dangerOn: false, danger: new Map(),
+  chainFx: [], saveInfo: readSaveInfo(), hint: TIPS.firstMove,
 };
 
 function freshStats() {
   return { mapsCleared: 0, rounds: 0, kills: 0, fallen: 0, dealt: 0, taken: 0 };
+}
+
+// ------------------------------------------------------------ save / load
+// Progress auto-saves at every map briefing (localStorage, this browser
+// only). Continue on the title screen resumes that exact campaign:
+// difficulty, boons, squad wounds and all. No account, no network.
+const SAVE_KEY = 'embergrid-command-save-v2';
+
+function readSaveInfo() {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) return null;
+    const save = JSON.parse(raw);
+    if (!save || typeof save.mapIndex !== 'number' || !save.squadState) return null;
+    return save;
+  } catch { return null; }
+}
+
+function writeSave() {
+  try {
+    if (!state.squadState || state.staging) return;
+    const save = {
+      mapIndex: state.mapIndex, difficulty: state.difficulty,
+      boonsTaken: state.boonsTaken, squadState: state.squadState,
+      stats: state.stats,
+    };
+    localStorage.setItem(SAVE_KEY, JSON.stringify(save));
+    state.saveInfo = save;
+  } catch { /* private mode: the campaign simply will not persist */ }
+}
+
+function clearSave() {
+  try { localStorage.removeItem(SAVE_KEY); } catch { /* ignore */ }
+  state.saveInfo = null;
+}
+
+function continueCampaign() {
+  const save = readSaveInfo();
+  if (!save) { sfx('error'); return; }
+  state.difficulty = DIFFICULTIES[save.difficulty] ? save.difficulty : 'command';
+  state.boonsTaken = save.boonsTaken || [];
+  state.squadState = save.squadState;
+  state.stats = { ...freshStats(), ...(save.stats || {}) };
+  state.rng = makeRng(seedFromString(seedText + ':continue:' + save.mapIndex));
+  loadMap(Math.min(save.mapIndex, MAPS.length - 1));
+  state.screen = 'brief';
+  log('Campaign resumed at ' + state.mapTitle + ' (' +
+    DIFFICULTIES[state.difficulty].name + ').');
+}
+
+// The coach line under the objective: one contextual tip at a time,
+// chosen from what is actually happening on the board right now.
+function refreshHint() {
+  if (state.screen !== 'battle') return;
+  const players = living(state, 'player');
+  const heart = state.units.find(u => u.cls === 'heart' && u.hp > 0);
+  const cultist = state.units.find(u => u.cls === 'cultist' && u.hp > 0);
+  if (players.some(u => u.hp / u.maxHp < 0.32)) state.hint = TIPS.lowHp;
+  else if (heart) state.hint = TIPS.heart;
+  else if (cultist && state.round <= 3) state.hint = TIPS.cultist;
+  else if (state.dangerOn) state.hint = TIPS.danger;
+  else if (players.some(u => !u.acted && CLASSES[u.cls].ability && u.cd <= 0) &&
+           state.round >= 2) state.hint = TIPS.abilityReady;
+  else if (state.mapIndex === 0 && state.round === 1) state.hint = TIPS.firstMove;
+  else if (state.round % 2 === 0) state.hint = TIPS.flank;
+  else state.hint = TIPS.guard;
+}
+
+function refreshDanger() {
+  state.danger = computeDanger(state);
+  refreshHint();
 }
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -67,31 +142,44 @@ function burst(x, y, color, n = 16, speed = 130) {
 
 // ---------------------------------------------------------------- campaign
 
-function newCampaign() {
+function newCampaign(difficulty) {
+  if (difficulty && DIFFICULTIES[difficulty]) state.difficulty = difficulty;
   state.stats = freshStats();
   state.boonsTaken = [];
+  state.dangerOn = false;
   state.rng = makeRng(seedFromString(seedText + ':' + Date.now() % 100000));
   state.squadState = SQUAD.map(s => {
     const cls = CLASSES[s.cls];
     return { cls: s.cls, name: s.name, hp: cls.hp, maxHp: cls.hp,
-             atkBonus: 0, moveBonus: 0, hitBonus: 0, cdBonus: 0 };
+             atkBonus: 0, moveBonus: 0, hitBonus: 0, cdBonus: 0,
+             guardBonus: 0, chainBonus: 0 };
   });
   loadMap(0);
   state.screen = 'brief';
+  log('New campaign on ' + DIFFICULTIES[state.difficulty].name +
+    ' — six wardens, four maps, one first fire to put out.');
 }
 
 function makeUnit(id, clsId, name, side, x, y, carry) {
   const cls = CLASSES[clsId];
+  // Difficulty scales enemies only; wardens always fight at full strength.
+  const diff = side === 'enemy' ? DIFFICULTIES[state.difficulty] : null;
+  const maxHp = carry ? carry.maxHp
+    : Math.max(1, Math.round(cls.hp * (diff ? diff.enemyHp : 1)));
   return {
     id, cls: clsId, name, side, x, y,
-    hp: carry ? carry.hp : cls.hp,
-    maxHp: carry ? carry.maxHp : cls.hp,
+    hp: carry ? Math.min(carry.hp, maxHp) : maxHp,
+    maxHp,
     movePts: cls.move + (carry ? carry.moveBonus : 0),
-    atk: cls.atk + (carry ? carry.atkBonus : 0),
+    atk: Math.max(0, cls.atk + (carry ? carry.atkBonus : 0) +
+      (diff && cls.atk > 0 ? diff.enemyAtk : 0)),
     def: cls.def,
     hit: cls.hit + (carry ? carry.hitBonus : 0),
     cdBonus: carry ? carry.cdBonus : 0,
-    acted: false, cd: 0, stun: 0, px: 0, py: 0, flash: 0,
+    guardBonus: carry ? carry.guardBonus || 0 : 0,
+    chainBonus: carry ? carry.chainBonus || 0 : 0,
+    acted: false, cd: 0, stun: 0, burn: 0, guard: false,
+    px: 0, py: 0, flash: 0,
   };
 }
 
@@ -133,16 +221,20 @@ function loadMap(index) {
     state.units.push(makeUnit(id++, foe.cls, CLASSES[foe.cls].name, 'enemy', foe.at[0], foe.at[1]));
   }
   state.cursor = { x: map.squad[0][0], y: map.squad[0][1] };
+  state.chainFx = [];
+  refreshDanger();
+  writeSave();
   log(map.title + ' — ' + map.objective);
 }
 
 function saveSquad() {
   const players = state.units.filter(u => u.side === 'player');
   state.squadState = players.map(u => {
-    const old = state.squadState.find(s => s.name === u.name) || {};
+    const old = (state.squadState || []).find(s => s.name === u.name) || {};
     return { cls: u.cls, name: u.name, hp: Math.max(1, u.hp), maxHp: u.maxHp,
              atkBonus: old.atkBonus || 0, moveBonus: old.moveBonus || 0,
-             hitBonus: old.hitBonus || 0, cdBonus: old.cdBonus || 0 };
+             hitBonus: old.hitBonus || 0, cdBonus: old.cdBonus || 0,
+             guardBonus: old.guardBonus || 0, chainBonus: old.chainBonus || 0 };
   });
 }
 
@@ -197,6 +289,7 @@ function nextUnacted() {
 function finishUnit(unit) {
   unit.acted = true;
   state.endWarned = false;
+  refreshDanger();
   if (checkBattleEnd()) return;
   const next = nextUnacted();
   if (next) selectUnit(next);
@@ -346,7 +439,29 @@ async function resolveAttack(attacker, target, opts = {}) {
     sfx('stun');
     log(target.name + ' is stunned and will skip its next turn!');
   }
+  // Odric's fire lingers: Burning ticks for 2 at the start of the
+  // victim's own phase, twice. The forecast promised it; here it lands.
+  if (f.appliesBurn && target.hp > 0) {
+    target.burn = Math.max(target.burn || 0, 2);
+    floater(target.x, target.y, 'BURNING', '#f2822e', 20);
+    log(target.name + ' is Burning (2 damage at its turn start, 2 rounds).');
+  }
+  refreshDanger();
   return true;
+}
+
+// Guard stance: the warden braces instead of attacking. +3 defence
+// (+5 with Aegis Oath) until the start of your next turn, shield icon
+// on the board, and the forecast/AI both respect it.
+function guardUnit(unit) {
+  unit.guard = true;
+  const bonus = 3 + (unit.guardBonus || 0);
+  floater(unit.x, unit.y, 'GUARD +' + bonus, '#8fd1ff', 22);
+  burst(unit.x, unit.y, '#8fd1ff', 12, 80);
+  sfx('guard');
+  log(unit.name + ' braces behind their guard (+' + bonus +
+    ' defence until your next turn).');
+  finishUnit(unit);
 }
 
 async function attackWithCounter(attacker, target, opts = {}) {
@@ -412,7 +527,8 @@ async function useNova(u) {
   banner('CINDER NOVA', 'Odric lets the fire out', '#f2822e');
   for (const e of living(state, 'enemy').filter(e => manhattan(u, e) === 1)) {
     damageUnit(e, 7, u);
-    floater(e.x, e.y, '-7', '#f2822e', 27);
+    if (e.hp > 0) e.burn = Math.max(e.burn || 0, 2);
+    floater(e.x, e.y, '-7 BURN', '#f2822e', 25);
     burst(e.x, e.y, '#f2822e', 20, 160);
   }
   burst(u.x, u.y, '#ffd98a', 30, 200);
@@ -456,6 +572,33 @@ async function useAbilityOn(u, tile) {
     }
     log('Rain Volley strikes ' + hits.length + ' husk(s) for 5 each.');
     await sleep(500);
+  } else if (ab.id === 'chain') {
+    // Wren calls the sky down: 6 to the chosen foe, then the lightning
+    // arcs to the nearest enemy within 2 tiles (4), and once more (3).
+    // Storm Sigil raises every jump. Arcs stay drawn for a beat so the
+    // player can read exactly who got struck and why.
+    const first = unitAt(state, tile.x, tile.y);
+    const chain = chainTargets(state, first);
+    const base = [6, 4, 3];
+    const sigil = u.chainBonus || 0;
+    sfx('chain');
+    banner('CHAIN LIGHTNING', 'Wren reads the sky aloud', '#b79cff');
+    let from = { x: u.x, y: u.y };
+    for (let i = 0; i < chain.length; i++) {
+      const victim = chain[i];
+      const dmg = base[i] + (i === 0 ? sigil : Math.ceil(sigil * 0.66));
+      state.chainFx.push({
+        x1: from.x, y1: from.y, x2: victim.x, y2: victim.y, life: 1.1,
+      });
+      await sleep(210);
+      damageUnit(victim, dmg, u);
+      floater(victim.x, victim.y, '-' + dmg + ' ⚡', '#d6c2ff', 26);
+      burst(victim.x, victim.y, '#b79cff', 18, 150);
+      state.shake = Math.max(state.shake, 3);
+      from = { x: victim.x, y: victim.y };
+    }
+    log('Chain Lightning strikes ' + chain.map(c => c.name).join(' → ') + '!');
+    await sleep(520);
   } else if (ab.id === 'slam') {
     const target = unitAt(state, tile.x, tile.y);
     log('Bram winds up a Shield Slam…');
@@ -494,6 +637,15 @@ async function playerAttack(target) {
 function terrainTurnEffects(units) {
   for (const u of units) {
     if (u.hp <= 0) continue;
+    // Burning ticks first, at the start of the victim's own phase.
+    if (u.burn > 0) {
+      u.burn--;
+      damageUnit(u, 2, null);
+      floater(u.x, u.y, '-2 burn', '#f2822e', 20);
+      burst(u.x, u.y, '#f2822e', 10, 90);
+      log(u.name + ' burns (-2)' + (u.burn ? ', still alight.' : ', flames out.'));
+      if (u.hp <= 0) continue;
+    }
     const kind = state.grid[u.y][u.x];
     if (kind === '*') {
       damageUnit(u, 2, null);
@@ -531,6 +683,25 @@ async function endPlayerTurn() {
 async function runEnemyPhase() {
   terrainTurnEffects(living(state, 'enemy'));
   if (checkBattleEnd()) return;
+  // The Ember Heart beats: every warden within 3 tiles is scorched.
+  // The danger overlay draws this ring, so it is never a surprise.
+  const heart = state.units.find(u => u.cls === 'heart' && u.hp > 0);
+  if (heart) {
+    const caught = living(state, 'player').filter(u => manhattan(u, heart) <= 3);
+    if (caught.length) {
+      banner('EMBER PULSE', 'The first fire beats — ' + caught.length + ' warden(s) scorched', '#ff7847');
+      sfx('pulse');
+      state.shake = 6;
+      for (const u of caught) {
+        damageUnit(u, 3, heart);
+        floater(u.x, u.y, '-3 pulse', '#ff7847', 22);
+        burst(u.x, u.y, '#ff7847', 14, 120);
+      }
+      log('The Ember Heart pulses: ' + caught.map(u => u.name).join(', ') + ' take 3 fire damage.');
+      await sleep(700);
+      if (checkBattleEnd()) return;
+    }
+  }
   for (const foe of living(state, 'enemy')) {
     if (state.screen !== 'battle') return;
     if (foe.hp <= 0) continue;
@@ -556,6 +727,15 @@ async function runEnemyPhase() {
       log(foe.name + ' batters the shrine lantern (' +
         Math.max(0, state.shrine.hp) + '/' + state.shrine.maxHp + ')!');
       await sleep(420);
+    } else if (plan.heal && plan.heal.hp > 0) {
+      // The cultist tends her flock instead of attacking.
+      const healed = Math.min(8, plan.heal.maxHp - plan.heal.hp);
+      plan.heal.hp += healed;
+      floater(plan.heal.x, plan.heal.y, '+' + healed + ' tended', '#d9a05b', 22);
+      burst(plan.heal.x, plan.heal.y, '#d9a05b', 14, 90);
+      sfx('heal');
+      log(foe.name + ' tends ' + plan.heal.name + ' (+' + healed + ' HP). Kill the cultist!');
+      await sleep(520);
     } else if (plan.target && plan.target.hp > 0) {
       await attackWithCounter(foe, plan.target);
     } else {
@@ -597,9 +777,11 @@ function startPlayerRound() {
   state.phase = 'player';
   for (const u of living(state, 'player')) {
     u.acted = false;
+    u.guard = false; // the brace held through the enemy turn; now it drops
     if (u.cd > 0) u.cd--;
   }
   terrainTurnEffects(living(state, 'player'));
+  refreshDanger();
   if (checkBattleEnd()) return;
   banner('YOUR TURN', 'Round ' + state.round + ' — ' + state.objective, '#8fd1ff');
   sfx('turn');
@@ -619,9 +801,11 @@ function checkBattleEnd() {
   }
   const map = MAPS[state.mapIndex];
   if (map.kind === 'boss') {
-    const captain = state.units.find(u => u.cls === 'captain');
-    if (captain && captain.hp <= 0) {
-      mapCleared('Captain Vess is ash on the wind!');
+    const boss = state.units.find(u => u.cls === (map.bossCls || 'captain'));
+    if (boss && boss.hp <= 0) {
+      mapCleared(map.bossCls === 'heart'
+        ? 'The Ember Heart cracks — the first fire goes out!'
+        : 'Captain Vess is ash on the wind!');
       return true;
     }
   } else if (!living(state, 'enemy').length) {
@@ -664,6 +848,11 @@ function applyBoon(boon) {
     if (boon.id === 'edges') s.atkBonus += 2;
     if (boon.id === 'boots') s.moveBonus += 1;
     if (boon.id === 'lanterns') { s.hitBonus += 8; s.cdBonus += 1; }
+    if (boon.id === 'aegis') s.guardBonus = (s.guardBonus || 0) + 2;
+    if (boon.id === 'storm' && s.cls === 'storm') {
+      s.chainBonus = (s.chainBonus || 0) + 3;
+      s.atkBonus += 2;
+    }
   }
   log('Boon chosen: ' + boon.name + '.');
   sfx('heal');
@@ -671,10 +860,21 @@ function applyBoon(boon) {
   state.screen = 'brief';
 }
 
+// Final score: maps, kills and damage, scaled by difficulty, docked
+// for fallen wardens and slow campaigns. Shown on the end screen.
+function campaignScore() {
+  const s = state.stats;
+  const base = s.mapsCleared * 1000 + s.kills * 60 + s.dealt * 2 -
+    s.fallen * 350 - s.rounds * 12;
+  return Math.max(0, base) * DIFFICULTIES[state.difficulty].scoreMult;
+}
+
 function campaignEnd(won, message) {
   log(message);
   state.screen = won ? 'victory' : 'defeat';
+  state.finalScore = campaignScore();
   clearSelection();
+  clearSave();
   sfx(won ? 'victory' : 'defeat');
 }
 
@@ -714,14 +914,34 @@ function updateForecast() {
     state.forecastInfo = {
       attacker: u, target: state.hoverUnit,
       f: forecast(state, u, state.hoverUnit),
+      // Chain preview: exactly who the lightning would leap to.
+      chain: state.mode === 'ability' && CLASSES[u.cls].ability &&
+        CLASSES[u.cls].ability.id === 'chain'
+        ? chainTargets(state, state.hoverUnit) : null,
     };
   }
+}
+
+function toggleDanger() {
+  state.dangerOn = !state.dangerOn;
+  refreshDanger();
+  sfx('click');
+  log(state.dangerOn
+    ? 'Danger zone on: numbered tiles are where husks can strike next turn.'
+    : 'Danger zone off.');
 }
 
 function pressButton(id) {
   ensureAudio();
   sfx('click');
   if (id === 'start') newCampaign();
+  else if (id.startsWith('diff:')) {
+    state.difficulty = id.slice(5);
+    log('Difficulty: ' + DIFFICULTIES[state.difficulty].name + ' — ' +
+      DIFFICULTIES[state.difficulty].desc);
+  }
+  else if (id === 'continue') continueCampaign();
+  else if (id === 'dangerbtn') toggleDanger();
   else if (id === 'help' || id === 'helpbtn') state.help = true;
   else if (id === 'closehelp') state.help = false;
   else if (id === 'deploy') startBattle();
@@ -731,7 +951,9 @@ function pressButton(id) {
     if (boon) applyBoon(boon);
   } else if (id === 'act:attack') enterTargetMode('target');
   else if (id === 'act:ability') enterTargetMode('ability');
-  else if (id === 'act:wait') {
+  else if (id === 'act:guard') {
+    if (state.selected && !state.busy) guardUnit(state.selected);
+  } else if (id === 'act:wait') {
     if (state.selected) { log(state.selected.name + ' waits, watching.'); finishUnit(state.selected); }
   } else if (id === 'endturn') endPlayerTurn();
   else if (id === 'mutebtn') state.muted = toggleMute();
@@ -885,6 +1107,7 @@ window.addEventListener('keydown', event => {
     return;
   }
   if (k === 'e') { endPlayerTurn(); return; }
+  if (k === 'x') { toggleDanger(); return; }
   if (k === 'escape') {
     if (!undoMove() && (state.mode === 'target' || state.mode === 'ability')) {
       state.mode = 'moved';
@@ -899,6 +1122,10 @@ window.addEventListener('keydown', event => {
     if (k === '3' && state.selected) {
       log(state.selected.name + ' waits, watching.');
       finishUnit(state.selected);
+      return;
+    }
+    if (k === '4' && state.selected && !state.busy) {
+      guardUnit(state.selected);
       return;
     }
   }
@@ -918,7 +1145,8 @@ function loadTitleBackdrop() {
     state.squadState = SQUAD.map(s => {
       const cls = CLASSES[s.cls];
       return { cls: s.cls, name: s.name, hp: cls.hp, maxHp: cls.hp,
-               atkBonus: 0, moveBonus: 0, hitBonus: 0, cdBonus: 0 };
+               atkBonus: 0, moveBonus: 0, hitBonus: 0, cdBonus: 0,
+               guardBonus: 0, chainBonus: 0 };
     });
   }
   loadMap(0);
@@ -931,63 +1159,93 @@ function place(unit, x, y, hp) {
 
 function stageShot(shot) {
   state.rng = makeRng(seedFromString(seedText));
+  state.staging = true; // screenshots never write a real save
   if (shot === 'title') {
     loadTitleBackdrop();
     state.screen = 'title';
+    // Show the Continue row exactly as a returning player sees it.
+    state.saveInfo = { mapIndex: 2, difficulty: 'command' };
     return;
   }
   if (shot === 'boon') {
     loadTitleBackdrop();
-    state.boonsOffer = [BOONS[0], BOONS[1], BOONS[3]];
+    // The two new boons flank an old favourite: Aegis, Storm, Hearts.
+    state.boonsOffer = [BOONS[4], BOONS[5], BOONS[0]];
+    state.boonsTaken = ['Sharpened Edges'];
     state.screen = 'boon';
     return;
   }
   if (shot === 'move') {
+    // Danger-zone planning: blue movement over numbered red threat
+    // tiles, Bram already Guarding the ford, Wren covering the flank.
     loadTitleBackdrop();
     state.screen = 'battle';
     state.round = 2;
-    const [bram, sef, ila, odric, pell] = state.units.filter(u => u.side === 'player');
+    state.dangerOn = true;
+    const [bram, sef, ila, odric, pell, wren] =
+      state.units.filter(u => u.side === 'player');
     place(bram, 3, 4); place(sef, 2, 3, 19); place(ila, 1, 4);
-    place(odric, 2, 6, 15); place(pell, 1, 6);
+    place(odric, 2, 6, 15); place(pell, 1, 6); place(wren, 0, 5);
+    bram.guard = true; bram.acted = true;
     const foes = state.units.filter(u => u.side === 'enemy');
     place(foes[0], 6, 4, 12); place(foes[1], 7, 5); place(foes[2], 9, 4);
     place(foes[3], 10, 2); place(foes[4], 6, 7, 10); place(foes[5], 7, 1, 14);
-    log('Round 2 — Bram holds the ford crossing.');
-    log('Ila on high rock: +1 range, +2 damage.');
-    log('Blue tiles show where Bram can move; the dotted line is his path.');
-    selectUnit(bram);
-    state.hover = { x: 3, y: 6 };
-    state.cursor = { x: 3, y: 6 };
+    place(foes[6], 10, 6);
+    foes[0].burn = 1;
+    log('Round 2 — Bram Guards the ford (+3 defence, shield icon).');
+    log('Danger zone (X): numbers show how many husks can strike each tile.');
+    log('Blue tiles are Sef\'s movement; the dotted line previews his path.');
+    refreshDanger();
+    selectUnit(sef);
+    state.hover = { x: 3, y: 3 };
+    state.cursor = { x: 3, y: 3 };
     updatePathPreview();
     return;
   }
-  // cover: mid-battle at the shrine, archer forecast on the brute.
+  // cover: the finale. Map 4 across the lava channel, Wren's Chain
+  // Lightning forecast on the Ember Heart, danger zone showing the
+  // pulse ring, Bram Guarding the bridge, a husk still Burning.
   loadTitleBackdrop();
-  loadMap(1);
+  loadMap(3);
   state.screen = 'battle';
-  state.round = 3;
-  state.shrine.hp = 19;
-  const [bram, sef, ila, odric, pell] = state.units.filter(u => u.side === 'player');
-  place(bram, 5, 3, 24); place(sef, 6, 4, 18); place(ila, 5, 6);
-  place(odric, 4, 5, 13); place(pell, 6, 6, 17);
-  bram.acted = true; odric.acted = true;
+  state.round = 4;
+  state.dangerOn = true;
+  state.boonsTaken = ['Sharpened Edges', 'Aegis Oath'];
+  const [bram, sef, ila, odric, pell, wren] =
+    state.units.filter(u => u.side === 'player');
+  place(bram, 6, 2, 26); place(sef, 5, 3, 20); place(ila, 4, 1);
+  place(odric, 5, 5, 14); place(pell, 4, 6, 18); place(wren, 8, 3);
+  bram.guard = true; bram.acted = true; bram.guardBonus = 2;
+  odric.acted = true;
+  const heart = state.units.find(u => u.cls === 'heart');
+  place(heart, 10, 4, 41);
+  const brute = state.units.find(u => u.cls === 'brute');
+  place(brute, 9, 4, 27); brute.burn = 2;
   const foes = state.units.filter(u => u.side === 'enemy');
-  place(foes[0], 3, 2, 11); place(foes[1], 8, 2); place(foes[2], 2, 4, 9);
-  place(foes[3], 9, 5); place(foes[4], 7, 7, 12); place(foes[5], 8, 6, 14);
-  const brute = foes.find(u => u.cls === 'brute');
-  place(brute, 5, 2, 27);
-  log('Round 3 — the Kiln Brute lumbers toward the shrine lantern.');
-  log('Bram stunned a husk with Shield Slam; Odric burned two more.');
-  log('Ila lines up the shot: check the forecast before you loose.');
-  selectUnit(ila);
-  state.mode = 'target';
-  state.targetTiles = attackTilesFrom(state, ila);
-  state.targetUnits = living(state, 'enemy').filter(e => inRange(state, ila, e));
-  state.hover = { x: brute.x, y: brute.y };
-  state.hoverUnit = brute;
-  state.cursor = { x: brute.x, y: brute.y };
-  state.forecastInfo = { attacker: ila, target: brute, f: forecast(state, ila, brute) };
-  state.units.find(u => u.x === 3 && u.y === 2).stun = 1;
+  const husks = foes.filter(u => u.cls === 'husk');
+  place(husks[0], 9, 2, 11); place(husks[1], 9, 6, 14);
+  place(husks[2], 7, 4, 9); husks[2].stun = 1;
+  log('Round 4 — across the lava, the Ember Heart still beats (41 HP).');
+  log('Bram Guards the basalt bridge; Odric left the brute Burning.');
+  log('Wren lines up Chain Lightning: forecast shows every arc target.');
+  refreshDanger();
+  selectUnit(wren);
+  state.mode = 'ability';
+  state.targetTiles = attackTilesFrom(state, wren);
+  state.targetUnits = living(state, 'enemy').filter(e => inRange(state, wren, e));
+  state.hover = { x: heart.x, y: heart.y };
+  state.hoverUnit = heart;
+  state.cursor = { x: heart.x, y: heart.y };
+  state.forecastInfo = {
+    attacker: wren, target: heart,
+    f: forecast(state, wren, heart),
+    chain: chainTargets(state, heart),
+  };
+  // A frozen arc so the cover shows the lightning mid-leap.
+  state.chainFx = [
+    { x1: wren.x, y1: wren.y, x2: heart.x, y2: heart.y, life: 9 },
+    { x1: heart.x, y1: heart.y, x2: brute.x, y2: brute.y, life: 9 },
+  ];
 }
 
 // ---------------------------------------------------------------- loop
@@ -1007,6 +1265,8 @@ function frame(now) {
   if (!state.paused) {
     for (const f of state.floaters) { f.y -= dt * 34; f.life -= dt; }
     state.floaters = state.floaters.filter(f => f.life > 0);
+    for (const arc of state.chainFx) arc.life -= dt;
+    state.chainFx = state.chainFx.filter(a => a.life > 0);
     for (const p of state.particles) {
       p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 260 * dt; p.life -= dt;
     }
