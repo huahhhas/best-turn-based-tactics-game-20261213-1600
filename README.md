@@ -53,7 +53,8 @@ scorches the squad.
   runtime. Zero external assets, zero network.
 - **Controls** — mouse, touch, or keyboard (Tab cycles wardens, arrows +
   Enter command, 1 Attack / 2 Ability / 3 Wait / 4 Guard, X danger zone,
-  E ends the turn, Esc undoes a move, H help, P pause, M mute).
+  E ends the turn, Esc undoes a move, F animation speed, G grid
+  coordinates, H help, P pause, M mute).
 
 ## Play
 
