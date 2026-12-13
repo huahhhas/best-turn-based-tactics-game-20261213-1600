@@ -36,6 +36,9 @@ const state = {
   // Weather cycles clear -> ash storm every third round; momentum is
   // the squad's kill streak, worth +2% hit per point (max +10%).
   weather: 'clear', momentum: 0,
+  // Player comforts: animation speed (F or the sidebar button) and
+  // grid coordinates (G) for calling tiles like a chess board.
+  speed: 1, coords: false,
 };
 
 function freshStats() {
@@ -113,7 +116,25 @@ function refreshDanger() {
   refreshHint();
 }
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Every animation wait funnels through here, so the speed setting
+// (1x / 2x / 4x) accelerates movement, combat and the enemy phase
+// uniformly — no system can forget to respect it.
+const sleep = ms => new Promise(r =>
+  setTimeout(r, ms / (state.speed || 1)));
+
+function cycleSpeed() {
+  state.speed = state.speed >= 4 ? 1 : state.speed * 2;
+  sfx('click');
+  log('Animation speed ' + state.speed + '× (F cycles 1× → 2× → 4×).');
+}
+
+function toggleCoords() {
+  state.coords = !state.coords;
+  sfx('click');
+  log(state.coords
+    ? 'Grid coordinates on: columns a–l, rows 1–9.'
+    : 'Grid coordinates off.');
+}
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 function log(line) {
@@ -996,6 +1017,8 @@ function pressButton(id) {
   }
   else if (id === 'continue') continueCampaign();
   else if (id === 'dangerbtn') toggleDanger();
+  else if (id === 'speedbtn') cycleSpeed();
+  else if (id === 'coordsbtn') toggleCoords();
   else if (id === 'help' || id === 'helpbtn') state.help = true;
   else if (id === 'closehelp') state.help = false;
   else if (id === 'deploy') startBattle();
@@ -1162,6 +1185,8 @@ window.addEventListener('keydown', event => {
   }
   if (k === 'e') { endPlayerTurn(); return; }
   if (k === 'x') { toggleDanger(); return; }
+  if (k === 'f') { cycleSpeed(); return; }
+  if (k === 'g') { toggleCoords(); return; }
   if (k === 'escape') {
     if (!undoMove() && (state.mode === 'target' || state.mode === 'ability')) {
       state.mode = 'moved';
