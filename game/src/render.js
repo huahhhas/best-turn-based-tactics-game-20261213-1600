@@ -1,7 +1,7 @@
 // Embergrid Command — renderer: painted canvas board, unit silhouettes,
 // overlays, sidebar HUD, and every screen. All art is drawn at runtime.
 
-import { COLS, ROWS, CLASSES, TERRAIN, HELP_LINES } from './data.js';
+import { COLS, ROWS, CLASSES, TERRAIN, HELP_LINES, DIFFICULTIES, MAPS } from './data.js';
 import { key, terrainAt } from './engine.js';
 
 export const VIEW = { w: 1280, h: 800 };
@@ -31,8 +31,21 @@ export function layoutButtons(state) {
   const btns = [];
   const add = (id, x, y, w, h, label, sub) => btns.push({ id, x, y, w, h, label, sub });
   if (state.screen === 'title') {
-    add('start', 440, 520, 400, 64, '▶  BEGIN THE CAMPAIGN', '3 maps · 5 wardens · one captain to stop');
-    add('help', 440, 600, 400, 48, 'HOW TO PLAY', 'H');
+    // Difficulty picker: three honest choices, selected one lit gold.
+    ['story', 'command', 'nightmare'].forEach((id, i) => {
+      add('diff:' + id, 340 + i * 205, 468, 195, 46,
+        (state.difficulty === id ? '● ' : '○ ') + DIFFICULTIES[id].name,
+        '×' + DIFFICULTIES[id].scoreMult + ' score');
+    });
+    add('start', 440, 526, 400, 58, '▶  BEGIN THE CAMPAIGN', '4 maps · 6 wardens · put out the first fire');
+    if (state.saveInfo) {
+      const saveMap = MAPS[Math.min(state.saveInfo.mapIndex, MAPS.length - 1)];
+      add('continue', 440, 594, 400, 48, '↻  CONTINUE — ' + saveMap.title.split('—')[1].trim(),
+        DIFFICULTIES[state.saveInfo.difficulty || 'command'].name + ' · auto-saved');
+      add('help', 440, 650, 400, 42, 'HOW TO PLAY', 'H');
+    } else {
+      add('help', 440, 596, 400, 48, 'HOW TO PLAY', 'H');
+    }
   } else if (state.screen === 'brief') {
     add('deploy', 440, 560, 400, 64, '⚔  DEPLOY', 'Enter');
   } else if (state.screen === 'boon') {
@@ -47,16 +60,20 @@ export function layoutButtons(state) {
         (state.mode === 'moved' || state.mode === 'target' || state.mode === 'ability')) {
       const u = state.selected;
       const ab = CLASSES[u.cls].ability;
-      add('act:attack', bx, 452, bw, 46, '⚔  Attack', '1');
+      add('act:attack', bx, 446, bw, 40, '⚔  Attack', '1');
       if (ab) {
         const ready = u.cd <= 0;
-        add('act:ability', bx, 506, bw, 46,
+        add('act:ability', bx, 492, bw, 40,
           '✦  ' + ab.name + (ready ? '' : '  (ready in ' + u.cd + ')'), '2');
       }
-      add('act:wait', bx, 560, bw, 46, '◷  Wait', '3');
+      add('act:wait', bx, 538, bw / 2 - 4, 40, '◷  Wait', '3');
+      add('act:guard', bx + bw / 2 + 4, 538, bw / 2 - 4, 40,
+        '◆ Guard +' + (3 + (u.guardBonus || 0)), '4');
     }
     if (state.phase === 'player') {
-      add('endturn', bx, 622, bw, 54, 'END TURN  ⏎', 'E');
+      add('dangerbtn', bx, 586, bw, 34,
+        state.dangerOn ? '✕  Danger zone ON — hide (X)' : '⚠  Show danger zone (X)', '');
+      add('endturn', bx, 628, bw, 50, 'END TURN  ⏎', 'E');
     }
     add('helpbtn', SIDE.x + SIDE.w - 118, 14, 52, 36, '?', 'H');
     add('mutebtn', SIDE.x + SIDE.w - 58, 14, 52, 36, state.muted ? '✕♪' : '♪', 'M');
@@ -135,6 +152,18 @@ function drawBackground(ctx, t) {
     ctx.beginPath(); ctx.arc(ex, ey, r, 0, 7); ctx.fill();
   }
   ctx.globalAlpha = 1;
+  // Ash rain: slow grey streaks slanting through the ember light.
+  ctx.strokeStyle = 'rgba(200,190,215,0.16)';
+  ctx.lineWidth = 1.4;
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 34; i++) {
+    const ax = (speckle(i, 21, 1) * (VIEW.w + 160) - t * 26) % (VIEW.w + 160) - 80;
+    const ay = (speckle(i, 21, 2) * VIEW.h + t * (34 + speckle(i, 21, 3) * 30)) % VIEW.h;
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.lineTo(ax - 5, ay + 13);
+    ctx.stroke();
+  }
 }
 
 function drawTile(ctx, state, x, y, t) {
@@ -149,6 +178,9 @@ function drawTile(ctx, state, x, y, t) {
     '~': '#2c3e5e',
     '*': checker ? '#5e3428' : '#573026',
     S: '#6e5a2e',
+    L: checker ? '#7c2a12' : '#72260f',
+    B: checker ? '#4e4258' : '#473c52',
+    O: checker ? '#3d3350' : '#372d49',
   }[kind];
   ctx.fillStyle = base;
   ctx.fillRect(px, py, s, s);
@@ -225,6 +257,51 @@ function drawTile(ctx, state, x, y, t) {
     ctx.fillStyle = '#ffe9a8';
     rr(ctx, px + 25, py + 10, 16, 20, 4); ctx.fill();
     ctx.strokeStyle = '#7a5c14'; ctx.lineWidth = 2; ctx.stroke();
+  } else if (kind === 'L') {
+    // Lava channel: molten core, crust plates, rising heat shimmer.
+    const flow = 0.7 + 0.3 * Math.sin(t * 3.2 + x * 1.7 + y * 2.3);
+    const g = ctx.createRadialGradient(px + 33, py + 33, 3, px + 33, py + 33, 34);
+    g.addColorStop(0, 'rgba(255,220,130,' + flow + ')');
+    g.addColorStop(0.5, 'rgba(242,110,46,0.9)');
+    g.addColorStop(1, 'rgba(140,40,14,0.25)');
+    ctx.fillStyle = g;
+    ctx.fillRect(px, py, s, s);
+    ctx.fillStyle = 'rgba(46,26,20,0.85)';
+    for (const [ox, oy, w] of [[8, 12, 20], [38, 30, 18], [14, 46, 24]]) {
+      ctx.beginPath();
+      ctx.ellipse(px + ox + w / 2, py + oy, w / 2, 6, 0.3, 0, 7);
+      ctx.fill();
+    }
+  } else if (kind === 'B') {
+    // Basalt bridge: dark slabs with lit seams over the lava.
+    ctx.fillStyle = '#5d4f6e';
+    for (let i = 0; i < 3; i++) ctx.fillRect(px + 4, py + 6 + i * 20, s - 8, 15);
+    ctx.strokeStyle = 'rgba(255,170,90,0.55)';
+    ctx.lineWidth = 1.6;
+    for (let i = 0; i < 2; i++) {
+      ctx.beginPath();
+      ctx.moveTo(px + 4, py + 23 + i * 20);
+      ctx.lineTo(px + s - 4, py + 23 + i * 20);
+      ctx.stroke();
+    }
+    text(ctx, '═', px + s / 2, py + 12, 13, '#ffd98a', 'center', '700');
+  } else if (kind === 'O') {
+    // Obsidian shard: black glass spires — cover and height in one.
+    for (const [ox, h, w] of [[20, 42, 13], [36, 54, 16], [50, 34, 11]]) {
+      ctx.fillStyle = '#241c38';
+      ctx.beginPath();
+      ctx.moveTo(px + ox - w / 2, py + 58);
+      ctx.lineTo(px + ox, py + 58 - h);
+      ctx.lineTo(px + ox + w / 2, py + 58);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = 'rgba(183,156,255,0.7)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(px + ox, py + 58 - h);
+      ctx.lineTo(px + ox + w / 4, py + 58);
+      ctx.stroke();
+    }
+    text(ctx, '▲', px + 56, py + 12, 13, '#d6c2ff', 'center', '700');
   }
   ctx.strokeStyle = 'rgba(16,10,26,0.55)';
   ctx.lineWidth = 1;
@@ -238,6 +315,57 @@ function drawOverlays(ctx, state, t) {
     ctx.fillStyle = color;
     ctx.fill();
   };
+  // Danger zone first (under movement): every tile an enemy can strike
+  // next turn, hatched red and numbered by attacker count. Tiles a
+  // warden currently stands on get a warning frame instead of a wash.
+  if (state.dangerOn && state.danger) {
+    for (const d of state.danger.values()) {
+      const px = BOARD.x + d.x * s, py = BOARD.y + d.y * s;
+      const heat = Math.min(1, 0.25 + d.count * 0.22);
+      fillTile(d.x, d.y, 'rgba(255,60,50,' + (0.07 + heat * 0.13) + ')', 2);
+      ctx.strokeStyle = 'rgba(255,110,95,' + (0.22 + heat * 0.3) + ')';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(px + 6, py + s - 6);
+      ctx.lineTo(px + s - 6, py + 6);
+      ctx.stroke();
+      if (d.count >= 2) {
+        ctx.beginPath();
+        ctx.moveTo(px + 6, py + 6);
+        ctx.lineTo(px + s - 6, py + s - 6);
+        ctx.stroke();
+      }
+      // Attacker count badge, top-left of the tile.
+      ctx.fillStyle = d.count >= 3 ? '#e23b3b' : 'rgba(90,26,30,0.92)';
+      ctx.beginPath(); ctx.arc(px + 13, py + 13, 10, 0, 7); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,220,200,0.8)'; ctx.lineWidth = 1.2; ctx.stroke();
+      text(ctx, '' + d.count, px + 13, py + 13.5, 13, '#fff3e0', 'center', '800');
+    }
+  }
+  // The Ember Heart's pulse telegraph: a dashed diamond exactly
+  // 3 Manhattan tiles out, clipped to the board, always visible.
+  const heart = state.units.find(u => u.cls === 'heart' && u.hp > 0);
+  if (heart) {
+    const c = tileCenter(heart.x, heart.y);
+    const r = 3.5 * s;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(BOARD.x, BOARD.y, BOARD.w, BOARD.h);
+    ctx.clip();
+    ctx.strokeStyle = 'rgba(255,140,80,' + (0.55 + 0.3 * Math.sin(t * 4.4)) + ')';
+    ctx.lineWidth = 2.6;
+    ctx.setLineDash([9, 7]);
+    ctx.beginPath();
+    ctx.moveTo(c.x, c.y - r);
+    ctx.lineTo(c.x + r, c.y);
+    ctx.lineTo(c.x, c.y + r);
+    ctx.lineTo(c.x - r, c.y);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+    text(ctx, 'pulse 3', c.x - r + 34, c.y + 14, 13, '#ffb59a', 'center', '800');
+  }
   if (state.phase === 'player' && state.selected && !state.selected.acted) {
     if (state.mode === 'select' && state.reach) {
       for (const tile of state.reach.tiles.values()) {
@@ -312,7 +440,8 @@ function drawUnit(ctx, state, u, t) {
   const bob = u.hp > 0 ? Math.sin(t * 2.4 + u.id * 1.7) * 1.6 : 0;
   const cx = c.x + (u.px || 0), cy = c.y + (u.py || 0) + bob;
   const face = u.side === 'player' ? 1 : -1;
-  const big = u.cls === 'brute' || u.cls === 'captain' ? 1.22 : 1;
+  const big = u.cls === 'heart' ? 1.45
+    : u.cls === 'brute' || u.cls === 'captain' ? 1.22 : 1;
   ctx.save();
   ctx.translate(cx, cy);
   ctx.scale(face * big, big);
@@ -411,6 +540,64 @@ function drawUnit(ctx, state, u, t) {
     ctx.fillStyle = '#ffe9a8';
     rr(ctx, 15, -14, 12, 16, 3); ctx.fill();
     ctx.strokeStyle = '#7a5c14'; ctx.lineWidth = 1.8; ctx.stroke();
+  } else if (u.cls === 'storm') {
+    // Wren: tall staff crowned with a crackling storm orb, violet hood.
+    ctx.strokeStyle = '#3d2c63'; ctx.lineWidth = 3.5;
+    ctx.beginPath(); ctx.moveTo(15, 24); ctx.lineTo(19, -24); ctx.stroke();
+    const crackle = 1 + Math.sin(t * 13 + u.id * 2) * 0.22;
+    const g = ctx.createRadialGradient(19, -30, 1, 19, -30, 14 * crackle);
+    g.addColorStop(0, '#ffffff'); g.addColorStop(0.45, '#b79cff');
+    g.addColorStop(1, 'rgba(110,70,220,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(19, -30, 14 * crackle, 0, 7); ctx.fill();
+    ctx.strokeStyle = '#e6dcff'; ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(14, -36); ctx.lineTo(20, -29); ctx.lineTo(16, -28); ctx.lineTo(23, -21);
+    ctx.stroke();
+    ctx.fillStyle = '#4b3485';
+    ctx.beginPath();
+    ctx.moveTo(-10, -22); ctx.lineTo(-2, -40); ctx.lineTo(9, -23);
+    ctx.closePath(); ctx.fill();
+  } else if (u.cls === 'cultist') {
+    // Ash cultist: censer swinging, ash-grey veil, ember beads.
+    ctx.strokeStyle = '#6e4a1d'; ctx.lineWidth = 2.4;
+    const swing = Math.sin(t * 2.6 + u.id) * 5;
+    ctx.beginPath(); ctx.moveTo(12, -8); ctx.lineTo(20 + swing, 6); ctx.stroke();
+    const g = ctx.createRadialGradient(20 + swing, 10, 1, 20 + swing, 10, 13);
+    g.addColorStop(0, 'rgba(255,220,150,0.95)');
+    g.addColorStop(1, 'rgba(217,160,91,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(20 + swing, 10, 13, 0, 7); ctx.fill();
+    ctx.fillStyle = '#8a6a35';
+    rr(ctx, 14 + swing, 4, 12, 12, 4); ctx.fill();
+    ctx.fillStyle = 'rgba(240,230,210,0.85)';
+    ctx.beginPath();
+    ctx.moveTo(-9, -26); ctx.quadraticCurveTo(0, -34, 9, -26);
+    ctx.lineTo(7, -12); ctx.quadraticCurveTo(0, -17, -7, -12);
+    ctx.closePath(); ctx.fill();
+  } else if (u.cls === 'heart') {
+    // The Ember Heart: a beating molten core in a cage of black ribs.
+    const beat = 1 + Math.sin(t * 4.4) * 0.09;
+    const g = ctx.createRadialGradient(0, -4, 2, 0, -4, 30 * beat);
+    g.addColorStop(0, '#fff3c4'); g.addColorStop(0.4, '#ff7847');
+    g.addColorStop(0.75, '#c73e14'); g.addColorStop(1, 'rgba(124,29,8,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(0, -4, 28 * beat, 0, 7); ctx.fill();
+    ctx.fillStyle = '#e23b1e';
+    ctx.beginPath();
+    ctx.moveTo(0, 14 * beat);
+    ctx.bezierCurveTo(-20 * beat, -2, -13 * beat, -20 * beat, 0, -11 * beat);
+    ctx.bezierCurveTo(13 * beat, -20 * beat, 20 * beat, -2, 0, 14 * beat);
+    ctx.fill();
+    ctx.strokeStyle = '#2c1408'; ctx.lineWidth = 3.4; ctx.lineCap = 'round';
+    for (const sgn of [-1, 1]) {
+      for (let i = 0; i < 3; i++) {
+        ctx.beginPath();
+        ctx.moveTo(sgn * 6, -20 + i * 13);
+        ctx.quadraticCurveTo(sgn * 26, -14 + i * 13, sgn * 20, 2 + i * 12);
+        ctx.stroke();
+      }
+    }
   } else if (u.cls === 'husk') {
     ctx.strokeStyle = '#463a6b'; ctx.lineWidth = 4;
     ctx.beginPath(); ctx.moveTo(10, 0); ctx.lineTo(22, 8); ctx.stroke();
@@ -482,6 +669,24 @@ function drawUnit(ctx, state, u, t) {
   ctx.fillRect(bx, by, bw * frac, 7);
   text(ctx, u.hp + '', cx, by + 3.5, 9.5, '#14101d', 'center', '800');
   if (u.stun > 0) text(ctx, '★ stunned', cx, by - 24, 12, '#ffd98a', 'center', '800');
+  if (u.guard) {
+    // Braced shield badge: defence bonus readable at thumbnail size.
+    ctx.fillStyle = 'rgba(24,52,84,0.94)';
+    rr(ctx, cx + 18, by - 34, 44, 19, 6); ctx.fill();
+    ctx.strokeStyle = '#8fd1ff'; ctx.lineWidth = 1.4; ctx.stroke();
+    text(ctx, '◆ +' + (3 + (u.guardBonus || 0)), cx + 40, by - 24, 12, '#bfe3ff', 'center', '800');
+    ctx.strokeStyle = 'rgba(143,209,255,0.75)';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + 2, 27, 31, 0, Math.PI * 0.15, Math.PI * 0.85, true);
+    ctx.stroke();
+  }
+  if (u.burn > 0) {
+    ctx.fillStyle = 'rgba(90,34,10,0.94)';
+    rr(ctx, cx - 62, by - 34, 48, 19, 6); ctx.fill();
+    ctx.strokeStyle = '#f2822e'; ctx.lineWidth = 1.4; ctx.stroke();
+    text(ctx, '♨ burn ' + u.burn, cx - 38, by - 24, 11.5, '#ffc49a', 'center', '800');
+  }
   if (u.acted && u.side === 'player' && state.phase === 'player') {
     text(ctx, '✓', cx + 30, cy + 22, 16, '#7ed957', 'center', '800');
   }
@@ -492,15 +697,44 @@ function drawSidebar(ctx, state, t) {
   panel(ctx, x, 8, SIDE.w, VIEW.h - 16);
   text(ctx, 'EMBERGRID', x + 18, 30, 27, GOLD, 'left', '800');
   text(ctx, 'COMMAND', x + 18, 56, 15, DIM, 'left', '700');
+  const diff = DIFFICULTIES[state.difficulty] || DIFFICULTIES.command;
+  ctx.fillStyle = state.difficulty === 'nightmare' ? 'rgba(110,20,20,0.9)'
+    : state.difficulty === 'story' ? 'rgba(30,70,50,0.9)' : 'rgba(70,52,20,0.9)';
+  rr(ctx, x + SIDE.w - 150, 54, 132, 28, 8); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,220,170,0.55)'; ctx.lineWidth = 1.2; ctx.stroke();
+  text(ctx, diff.name.toUpperCase() + ' ×' + diff.scoreMult,
+    x + SIDE.w - 84, 68, 14, '#ffe9c4', 'center', '800');
   text(ctx, state.mapTitle || '', x + 18, 86, 17, INK, 'left', '700');
   wrap(ctx, 'Objective: ' + (state.objective || ''), x + 18, 108, SIDE.w - 36, 14.5, '#ffd98a', 20);
   const phaseLabel = state.phase === 'player' ? 'YOUR TURN' :
     state.phase === 'enemy' ? 'ENEMY TURN' : '…';
   text(ctx, 'Round ' + state.round + '  ·  ' + phaseLabel, x + 18, 152, 16,
     state.phase === 'player' ? '#8fd1ff' : '#ff9d8a', 'left', '800');
+  // Objective progress, always visible: shrine, boss bar, or rout count.
+  const map = MAPS[state.mapIndex];
+  const foesLeft = state.units.filter(u => u.side === 'enemy' && u.hp > 0).length;
   if (state.shrine) {
     text(ctx, 'Shrine lantern ' + Math.max(0, state.shrine.hp) + '/' + state.shrine.maxHp +
-      (state.defendRounds ? '  ·  hold ' + Math.max(0, state.defendRounds - state.round + 1) + ' more round(s)' : ''),
+      (state.defendRounds ? '  ·  hold ' + Math.max(0, state.defendRounds - state.round + 1) + ' more round(s)' : '') +
+      '  ·  ' + foesLeft + ' husks left',
+      x + 18, 176, 14, '#ffe9a8', 'left', '700');
+  } else if (map && map.kind === 'boss') {
+    const boss = state.units.find(u => u.cls === (map.bossCls || 'captain'));
+    if (boss) {
+      text(ctx, CLASSES[boss.cls].name + '  ' + Math.max(0, boss.hp) + '/' + boss.maxHp +
+        ' HP  ·  ' + foesLeft + ' foes on the field',
+        x + 18, 172, 14, '#ffb59a', 'left', '800');
+      ctx.fillStyle = '#3a2c4e';
+      rr(ctx, x + 18, 182, SIDE.w - 36, 9, 4); ctx.fill();
+      ctx.fillStyle = '#e4572e';
+      if (boss.hp > 0) {
+        rr(ctx, x + 18, 182, (SIDE.w - 36) * Math.max(0, boss.hp / boss.maxHp), 9, 4);
+        ctx.fill();
+      }
+    }
+  } else {
+    text(ctx, foesLeft + ' husks left to rout  ·  ' +
+      state.units.filter(u => u.side === 'player' && u.hp > 0).length + '/6 wardens standing',
       x + 18, 176, 14, '#ffe9a8', 'left', '700');
   }
   // Turn order strip: wardens first, then husks; check = already acted.
@@ -527,16 +761,14 @@ function drawSidebar(ctx, state, t) {
   drawUnitCard(ctx, state, x + 16, Math.min(cardY, 330), SIDE.w - 32);
   // When no action buttons are up, the controls reminder fills the space.
   if (state.phase === 'player' && state.mode === 'select') {
-    panel(ctx, x + 16, 462, SIDE.w - 32, 144, 'rgba(40,30,58,0.9)');
-    text(ctx, 'CONTROLS', x + 32, 486, 13, DIM, 'left', '800');
-    const rows = [
-      'Click warden → blue tiles are movement',
-      'Click tile to move · Esc undoes the move',
-      '1 Attack · 2 Ability · 3 Wait · E End turn',
-      'Tab next warden · arrows + Enter also work',
-      'Hover a target to read its forecast first',
-    ];
-    rows.forEach((r, i) => text(ctx, r, x + 32, 514 + i * 21, 14.5, INK, 'left', '500'));
+    panel(ctx, x + 16, 448, SIDE.w - 32, 128, 'rgba(40,30,58,0.92)');
+    text(ctx, 'COACH', x + 32, 468, 12.5, '#8fd1ff', 'left', '800');
+    const hintY = wrap(ctx, (state.hint || '').replace(/^Coach: /, ''),
+      x + 32, 490, SIDE.w - 64, 14, INK, 19);
+    text(ctx, '1 Attack · 2 Ability · 3 Wait · 4 Guard · X Danger · E End',
+      x + 32, Math.min(hintY + 8, 552), 13.5, '#ffd98a', 'left', '700');
+    text(ctx, 'Tab next warden · Esc undoes a move · H help',
+      x + 32, Math.min(hintY + 30, 570), 13, DIM, 'left', '500');
   }
 }
 
@@ -545,16 +777,45 @@ function drawUnitCard(ctx, state, x, y, w) {
   if (info && info.f) {
     const { attacker, target, f } = info;
     panel(ctx, x, y, w, 118, 'rgba(58,30,36,0.95)');
-    text(ctx, 'FORECAST', x + 14, y + 18, 13, '#ff9d8a', 'left', '800');
-    text(ctx, attacker.name + ' → ' + target.name, x + 14, y + 42, 19, INK, 'left', '800');
-    text(ctx, f.hit + '% to hit', x + 14, y + 70, 20, '#ffd98a', 'left', '800');
-    text(ctx, f.dmg + ' dmg' + (f.kills ? '  ·  DEFEATS!' : '  ·  leaves ' + f.targetHpAfter + ' HP'),
-      x + 150, y + 70, 17, f.kills ? '#7ed957' : INK, 'left', '700');
-    const sub = f.reasons.length ? f.reasons.join(' · ') : 'clean shot, no modifiers';
-    text(ctx, sub, x + 14, y + 94, 13.5, DIM, 'left', '600');
-    if (f.counter) {
-      text(ctx, 'Counter: ' + f.counter.hit + '% for ' + f.counter.dmg + ' dmg',
-        x + w - 14, y + 94, 13.5, '#ff9d8a', 'right', '700');
+    text(ctx, info.chain ? '⚡ CHAIN LIGHTNING FORECAST' : 'FORECAST',
+      x + 14, y + 17, 13, info.chain ? '#d6c2ff' : '#ff9d8a', 'left', '800');
+    text(ctx, attacker.name + ' → ' + target.name, x + 14, y + 40, 19, INK, 'left', '800');
+    if (info.chain) {
+      // Lightning never misses and ignores defence: say exactly that.
+      const firstDmg = 6 + (attacker.chainBonus || 0);
+      text(ctx, 'always hits', x + 14, y + 66, 18, '#d6c2ff', 'left', '800');
+      text(ctx, firstDmg + ' dmg first strike  ·  leaves ' +
+        Math.max(0, target.hp - firstDmg) + ' HP',
+        x + 150, y + 66, 16.5, INK, 'left', '700');
+    } else {
+      text(ctx, f.hit + '% hit · ' + f.crit + '% crit', x + 14, y + 66, 18, '#ffd98a', 'left', '800');
+      text(ctx, f.dmg + ' dmg' + (f.kills ? '  ·  DEFEATS!' : '  ·  leaves ' + f.targetHpAfter + ' HP'),
+        x + 196, y + 66, 16.5, f.kills ? '#7ed957' : INK, 'left', '700');
+    }
+    // Target HP bar with the forecast damage carved out in red.
+    const shownDmg = info.chain ? 6 + (attacker.chainBonus || 0) : f.dmg;
+    const hpAfter = Math.max(0, target.hp - shownDmg);
+    ctx.fillStyle = '#3a2c4e';
+    rr(ctx, x + 14, y + 80, w - 28, 8, 4); ctx.fill();
+    ctx.fillStyle = '#7ed957';
+    if (hpAfter > 0) {
+      rr(ctx, x + 14, y + 80, (w - 28) * hpAfter / target.maxHp, 8, 4); ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(255,90,70,0.85)';
+    const lostX = x + 14 + (w - 28) * hpAfter / target.maxHp;
+    ctx.fillRect(lostX, y + 80, (w - 28) * Math.min(shownDmg, target.hp) / target.maxHp, 8);
+    if (info.chain) {
+      const arcs = info.chain.map((c, i) => c.name + ' −' + [6, 4, 3][i]).join('  ⚡  ');
+      text(ctx, 'Arcs: ' + arcs, x + 14, y + 103, 13.5, '#d6c2ff', 'left', '700');
+    } else {
+      const sub = f.reasons.length ? f.reasons.join(' · ') : 'clean shot, no modifiers';
+      text(ctx, sub, x + 14, y + 103, 13, DIM, 'left', '600');
+      if (f.counter) {
+        text(ctx, f.counterKills
+          ? '⚠ Counter KILLS ' + attacker.name + '!'
+          : 'Counter: ' + f.counter.hit + '% for ' + f.counter.dmg,
+          x + w - 14, y + 103, 13, f.counterKills ? '#ff6b5e' : '#ff9d8a', 'right', '800');
+      }
     }
     return;
   }
@@ -576,10 +837,18 @@ function drawUnitCard(ctx, state, x, y, w) {
   text(ctx, 'HP ' + u.hp + '/' + u.maxHp + '   Move ' + u.movePts +
     '   Atk ' + u.atk + '   Def ' + u.def + '   Range ' +
     cls.range[0] + '–' + cls.range[1], x + 70, y + 50, 14.5, '#ffd98a', 'left', '700');
-  wrap(ctx, cls.role, x + 14, y + 78, w - 28, 13.5, DIM, 18);
+  wrap(ctx, cls.role, x + 14, y + 76, w - 28, 13.5, DIM, 17);
+  const status = [
+    u.guard ? '◆ Guarding +' + (3 + (u.guardBonus || 0)) : '',
+    u.burn > 0 ? '♨ Burning ' + u.burn : '',
+    u.stun > 0 ? '★ Stunned' : '',
+  ].filter(Boolean).join('   ');
   if (cls.ability) {
-    text(ctx, '✦ ' + cls.ability.name + (u.cd > 0 ? ' (ready in ' + u.cd + ')' : ' — ready'),
+    text(ctx, '✦ ' + cls.ability.name + (u.cd > 0 ? ' (ready in ' + u.cd + ')' : ' — ready') +
+      (status ? '    ' + status : ''),
       x + 14, y + 104, 13.5, u.cd > 0 ? DIM : '#8fd1ff', 'left', '700');
+  } else if (status) {
+    text(ctx, status, x + 14, y + 104, 13.5, '#ffd98a', 'left', '700');
   }
 }
 
@@ -587,7 +856,9 @@ function drawButtons(ctx, state) {
   for (const b of layoutButtons(state)) {
     const hot = state.hoverBtn === b.id;
     const disabled = b.id === 'act:ability' && state.selected && state.selected.cd > 0;
-    const primary = ['start', 'deploy', 'endturn', 'again'].includes(b.id);
+    const primary = ['start', 'deploy', 'endturn', 'again', 'continue'].includes(b.id) ||
+      (b.id.startsWith('diff:') && state.difficulty === b.id.slice(5)) ||
+      (b.id === 'dangerbtn' && state.dangerOn);
     rr(ctx, b.x, b.y, b.w, b.h, 12);
     ctx.fillStyle = disabled ? 'rgba(70,60,85,0.9)' :
       primary ? (hot ? '#ffb84d' : GOLD) : hot ? 'rgba(84,64,110,0.95)' : 'rgba(52,40,74,0.95)';
@@ -602,10 +873,14 @@ function drawButtons(ctx, state) {
       wrap(ctx, b.sub, 0, b.y + 142, b.w - 48, 16, DIM, 23);
       ctx.restore();
     } else {
-      text(ctx, b.label, b.x + b.w / 2, b.y + b.h / 2 - (b.sub && b.h > 56 ? 10 : 0),
+      // Wide buttons with a descriptive sub-line stack label over sub;
+      // compact action buttons keep their key hint at the right edge.
+      const stacked = b.sub && (b.h > 56 || b.id.startsWith('diff:') ||
+        b.id === 'continue');
+      text(ctx, b.label, b.x + b.w / 2, b.y + b.h / 2 - (stacked ? 10 : 0),
         b.h > 56 ? 24 : 19, primary ? '#2a1a08' : disabled ? '#9a8fb0' : INK, 'center', '800');
-      if (b.sub && b.h > 56) {
-        text(ctx, b.sub, b.x + b.w / 2, b.y + b.h / 2 + 20, 14,
+      if (stacked) {
+        text(ctx, b.sub, b.x + b.w / 2, b.y + b.h / 2 + 15, 13,
           primary ? '#5c3d10' : DIM, 'center', '600');
       } else if (b.sub) {
         text(ctx, b.sub, b.x + b.w - 16, b.y + b.h / 2, 14, DIM, 'right', '700');
@@ -626,6 +901,33 @@ function drawLog(ctx, state) {
 }
 
 function drawFx(ctx, state, t) {
+  // Chain lightning arcs: jagged violet bolts between victims, with a
+  // white core. Segment jitter is seeded by position so bolts crackle
+  // in place instead of swimming.
+  for (const arc of state.chainFx || []) {
+    const a = tileCenter(arc.x1, arc.y1);
+    const b = tileCenter(arc.x2, arc.y2);
+    const alpha = Math.min(1, arc.life * 1.6);
+    for (const [width, color] of [[5, 'rgba(150,110,255,' + alpha * 0.55 + ')'],
+                                  [2.2, 'rgba(240,235,255,' + alpha + ')']]) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y - 16);
+      const segs = 6;
+      for (let i = 1; i < segs; i++) {
+        const f = i / segs;
+        const jx = (speckle(arc.x1 * 7 + i, arc.y2 * 3, Math.floor(t * 14)) - 0.5) * 26;
+        const jy = (speckle(arc.y1 * 5 + i, arc.x2 * 3, Math.floor(t * 14) + 9) - 0.5) * 26;
+        ctx.lineTo(a.x + (b.x - a.x) * f + jx, (a.y - 16) + (b.y - 16 - (a.y - 16)) * f + jy);
+      }
+      ctx.lineTo(b.x, b.y - 16);
+      ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(230,220,255,' + alpha + ')';
+    ctx.beginPath(); ctx.arc(b.x, b.y - 16, 6, 0, 7); ctx.fill();
+  }
   for (const p of state.particles) {
     ctx.globalAlpha = Math.max(0, p.life);
     ctx.fillStyle = p.color;
@@ -673,17 +975,21 @@ function drawTitle(ctx, state, t) {
     ctx.fillRect(BOARD.x, BOARD.y, BOARD.w, BOARD.h);
     for (const u of state.units) if (u.hp > 0) drawUnit(ctx, state, u, t);
   }
-  panel(ctx, 240, 96, 800, 360, 'rgba(24,16,38,0.9)');
-  text(ctx, 'EMBERGRID', 640, 176, 84, GOLD, 'center', '800');
-  text(ctx, 'C O M M A N D', 640, 244, 44, INK, 'center', '800');
-  text(ctx, 'A turn-based tactics game of five wardens and a dying light.',
-    640, 306, 21, DIM, 'center', '600');
-  text(ctx, 'Grid movement · attack ranges · cover, height & flanking · abilities',
-    640, 344, 18, '#ffd98a', 'center', '700');
-  text(ctx, 'Enemy AI turns · 3 maps · defend the shrine · defeat Captain Vess',
-    640, 374, 18, '#ffd98a', 'center', '700');
-  text(ctx, 'Mouse, keyboard (Tab / arrows / E) and touch all command the squad.',
-    640, 412, 16, DIM, 'center', '500');
+  panel(ctx, 220, 72, 840, 384, 'rgba(24,16,38,0.92)');
+  text(ctx, 'EMBERGRID', 640, 148, 84, GOLD, 'center', '800');
+  text(ctx, 'C O M M A N D', 640, 214, 44, INK, 'center', '800');
+  text(ctx, 'A turn-based tactics game of six wardens and a dying light.',
+    640, 272, 21, DIM, 'center', '600');
+  text(ctx, 'Danger-zone planning · guard stance · burning & chain lightning',
+    640, 310, 18.5, '#ffd98a', 'center', '700');
+  text(ctx, '4 maps: ford → shrine → Captain Vess → the Ember Heart itself',
+    640, 340, 18.5, '#ffd98a', 'center', '700');
+  text(ctx, 'Forecasts you can trust · enemy AI that heals, flanks and retreats',
+    640, 370, 17, INK, 'center', '600');
+  text(ctx, 'Pick a difficulty — progress auto-saves. Mouse, keys & touch command.',
+    640, 404, 16, DIM, 'center', '500');
+  text(ctx, 'Bram · Sef · Ila · Odric · Pell · Wren the Stormcaller',
+    640, 432, 16, '#b79cff', 'center', '700');
 }
 
 function drawBrief(ctx, state) {
@@ -694,9 +1000,13 @@ function drawBrief(ctx, state) {
   wrap(ctx, state.intro, 0, 336, 540, 19, INK, 28);
   ctx.restore();
   const alive = state.units.filter(u => u.side === 'player' && u.hp > 0).length;
-  text(ctx, 'Wardens standing: ' + alive + ' / 5' +
+  const diff = DIFFICULTIES[state.difficulty] || DIFFICULTIES.command;
+  text(ctx, 'Wardens standing: ' + alive + ' / 6   ·   ' + diff.name +
+    ' (score ×' + diff.scoreMult + ')' +
     (state.boonsTaken.length ? '   ·   Boons: ' + state.boonsTaken.join(', ') : ''),
-    640, 470, 17, DIM, 'center', '600');
+    640, 470, 16.5, DIM, 'center', '600');
+  text(ctx, 'Progress auto-saved — Continue resumes here from the title screen.',
+    640, 498, 14.5, '#8fd1ff', 'center', '600');
 }
 
 function drawBoon(ctx, state) {
@@ -705,48 +1015,57 @@ function drawBoon(ctx, state) {
   text(ctx, 'Choose one boon for the road ahead. It lasts the whole campaign.',
     640, 252, 20, INK, 'center', '600');
   text(ctx, 'Wardens are patched up between maps (+2 max HP each). ' +
-    'Keys 1–3 also choose.', 640, 618, 17, DIM, 'center', '500');
+    'Keys 1–3 also choose.', 640, 606, 17, DIM, 'center', '500');
+  if (state.boonsTaken && state.boonsTaken.length) {
+    text(ctx, 'Boons already sworn: ' + state.boonsTaken.join(' · ') +
+      '   ·   Next: ' + (MAPS[state.mapIndex + 1]
+        ? MAPS[state.mapIndex + 1].title : 'dawn'),
+      640, 640, 16, '#8fd1ff', 'center', '600');
+  }
 }
 
 function drawEnd(ctx, state, won) {
   panel(ctx, 290, 150, 700, 420, 'rgba(24,16,38,0.94)');
   text(ctx, won ? 'DAWN OVER THE VALLEY' : 'THE LIGHT GOES OUT', 640, 222, 46,
     won ? GOLD : '#ff9d8a', 'center', '800');
-  text(ctx, won ? 'Captain Vess is ash, and the lanterns still burn.'
+  text(ctx, won ? 'The first fire is out, and the lanterns still burn.'
                 : 'The husks keep the valley tonight. Regroup and return.',
     640, 276, 20, INK, 'center', '600');
   const s = state.stats;
+  const diff = DIFFICULTIES[state.difficulty] || DIFFICULTIES.command;
   const rows = [
-    ['Maps cleared', s.mapsCleared + ' / 3'],
+    ['Maps cleared', s.mapsCleared + ' / 4'],
+    ['Difficulty', diff.name + ' (score ×' + diff.scoreMult + ')'],
     ['Rounds fought', s.rounds],
     ['Husks defeated', s.kills],
     ['Wardens fallen', s.fallen],
-    ['Damage dealt', s.dealt],
-    ['Damage taken', s.taken],
+    ['Damage dealt / taken', s.dealt + ' / ' + s.taken],
+    ['Final score', state.finalScore || 0],
   ];
   rows.forEach((r, i) => {
-    text(ctx, r[0], 470, 336 + i * 36, 19, DIM, 'left', '600');
-    text(ctx, '' + r[1], 810, 336 + i * 36, 19, INK, 'right', '800');
+    text(ctx, r[0], 470, 322 + i * 33, 18.5, DIM, 'left', '600');
+    text(ctx, '' + r[1], 810, 322 + i * 33, 18.5,
+      i === rows.length - 1 ? GOLD : INK, 'right', '800');
   });
   if (won) {
     const stars = s.fallen === 0 ? '★★★  FLAWLESS COMMAND' :
       s.fallen <= 2 ? '★★☆  A HARD-WON DAWN' : '★☆☆  DAWN, AT A PRICE';
-    text(ctx, stars, 640, 552, 24, GOLD, 'center', '800');
+    text(ctx, stars, 640, 556, 24, GOLD, 'center', '800');
   }
 }
 
 function drawHelp(ctx) {
   ctx.fillStyle = 'rgba(10,6,18,0.72)';
   ctx.fillRect(0, 0, VIEW.w, VIEW.h);
-  panel(ctx, 240, 90, 800, 620, 'rgba(24,16,38,0.97)');
-  text(ctx, 'HOW TO COMMAND', 640, 142, 38, GOLD, 'center', '800');
+  panel(ctx, 220, 56, 840, 688, 'rgba(24,16,38,0.97)');
+  text(ctx, 'HOW TO COMMAND', 640, 102, 38, GOLD, 'center', '800');
   HELP_LINES.forEach((line, i) => {
-    text(ctx, line, 300, 202 + i * 40, 19, INK, 'left', '500');
+    text(ctx, line, 272, 148 + i * 33, 18, INK, 'left', '500');
   });
   text(ctx, 'Abilities: Shield Slam stuns · Skewer pierces · Rain Volley splashes ·',
-    300, 576, 17, '#8fd1ff', 'left', '600');
-  text(ctx, 'Cinder Nova burns all adjacent foes · Mend restores 10 HP.',
-    300, 604, 17, '#8fd1ff', 'left', '600');
+    272, 592, 16.5, '#8fd1ff', 'left', '600');
+  text(ctx, 'Cinder Nova burns · Mend heals 10 · Chain Lightning arcs to 2 more foes.',
+    272, 618, 16.5, '#8fd1ff', 'left', '600');
 }
 
 function drawPaused(ctx) {
